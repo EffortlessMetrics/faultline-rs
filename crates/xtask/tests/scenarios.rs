@@ -51,6 +51,113 @@ proptest! {
 }
 
 #[test]
+fn extract_test_names_ignores_string_literals() -> Result<(), regex::Error> {
+    let source = r###"
+#[test]
+fn real_test() {
+    let fixture = r#"
+#[test]
+fn phantom_test() {}
+"#;
+    assert!(!fixture.is_empty());
+}
+"###;
+    let names = extract_test_names(source)?;
+    assert!(names.contains("real_test"));
+    assert!(!names.contains("phantom_test"), "got: {names:?}");
+    assert_eq!(names.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn extract_test_names_ignores_nested_comments_and_byte_strings() -> Result<(), regex::Error> {
+    let source = r###"
+#[test]
+fn real_test_two() {
+    /* outer /* inner */
+#[test]
+fn nested_phantom() {}
+*/
+    let raw = br#"
+#[test]
+fn byte_raw_phantom() {}
+"#;
+    let plain: &[u8] = b"
+#[test]
+fn byte_string_phantom() {}
+";
+    let craw = cr#"
+#[test]
+fn c_raw_phantom() {}
+"#;
+    assert!(!raw.is_empty());
+    assert!(!plain.is_empty());
+    assert!(!craw.is_empty());
+}
+"###;
+    let names = extract_test_names(source)?;
+    assert!(names.contains("real_test_two"), "got: {names:?}");
+    assert!(!names.contains("nested_phantom"), "got: {names:?}");
+    assert!(!names.contains("byte_raw_phantom"), "got: {names:?}");
+    assert!(!names.contains("byte_string_phantom"), "got: {names:?}");
+    assert!(!names.contains("c_raw_phantom"), "got: {names:?}");
+    assert_eq!(names.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn extract_test_names_finds_same_line_and_pub_tests() -> Result<(), regex::Error> {
+    let source = r###"
+#[test] fn same_line_test() {}
+#[test] pub fn same_line_pub_test() {}
+#[test]
+pub fn next_line_pub_test() {}
+#[test]
+pub(crate) fn restricted_pub_test() {}
+#[test]
+#[cfg(unix)]
+fn attributed_test() {}
+"###;
+    let names = extract_test_names(source)?;
+    assert!(names.contains("same_line_test"), "got: {names:?}");
+    assert!(names.contains("same_line_pub_test"), "got: {names:?}");
+    assert!(names.contains("next_line_pub_test"), "got: {names:?}");
+    assert!(names.contains("restricted_pub_test"), "got: {names:?}");
+    assert!(names.contains("attributed_test"), "got: {names:?}");
+    assert_eq!(names.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn extract_test_names_ignores_c_string_phantoms() -> Result<(), regex::Error> {
+    // `c"..."`, `cr"..."`, and `cr#"..."#` must all be stripped: without the
+    // `c`/`cr` branch the raw form falls through to the plain-string branch,
+    // closes at the first inner quote, and leaks the phantom test that
+    // follows it.
+    let source = "/* C-string fixtures */\n#[test]\nfn real_c_test() {\n    let plain = c\"\n#[test]\nfn plain_c_phantom() {}\n\";\n    let raw = cr\"\n#[test]\nfn raw_c_phantom() {}\n\";\n    let hashed = cr#\"\n#[test]\nfn hashed_c_raw_phantom() {}\n\"#;\n    let _ = (plain.len(), raw.len(), hashed.len());\n}\n";
+    let names = extract_test_names(source)?;
+    assert!(names.contains("real_c_test"), "got: {names:?}");
+    assert!(!names.contains("plain_c_phantom"), "got: {names:?}");
+    assert!(!names.contains("raw_c_phantom"), "got: {names:?}");
+    assert!(!names.contains("hashed_c_raw_phantom"), "got: {names:?}");
+    assert_eq!(names.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn extract_test_names_ignores_identifier_ending_in_prefix_letter() -> Result<(), regex::Error> {
+    // An identifier ending in a prefix letter (`bb`) followed by a normal
+    // string must not be misread as a prefixed literal; either way the
+    // phantom inside the string must not leak.
+    let source = "/* prefix-guard fixture */\n#[test]\nfn real_guard_test() {\n    let bb = \"value\";\n    let _ = bb;\n    let fixture = \"\n#[test]\nfn guard_phantom() {}\n\";\n    let _ = fixture;\n}\n";
+    let names = extract_test_names(source)?;
+    assert!(names.contains("real_guard_test"), "got: {names:?}");
+    assert!(!names.contains("guard_phantom"), "got: {names:?}");
+    assert_eq!(names.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn extract_index_entries_parses_table() {
     let index = r#"
 # Scenario Index

@@ -311,7 +311,7 @@ pub(super) fn capture(
         }
     };
     Ok(CapturedProbe {
-        status,
+        status: Some(status),
         timed_out,
         stdout: pipes.stdout.bytes,
         stderr: pipes.stderr.bytes,

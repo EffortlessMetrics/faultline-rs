@@ -27,37 +27,36 @@ impl ScenarioCheckResult {
 
 struct TestPatterns {
     test_fn: Regex,
-    proptest_block: Regex,
-    inner_fn: Regex,
 }
 
 impl TestPatterns {
     fn compile() -> Result<Self, regex::Error> {
+        // Matches `#[test] fn name(`, allowing attributes between the
+        // attribute and `fn`, a shared line, and `pub`/`pub(...)` tests.
+        // Intentional scope: only plain `#[test]` functions with simple
+        // `fn name(` signatures are extracted. Async tests (`#[tokio::test]`)
+        // and generic test fns do not occur in this workspace; if either is
+        // ever added, `check-scenarios` will report the gap loudly instead
+        // of silently mis-indexing it.
         Ok(Self {
-            test_fn: Regex::new(r"#\[test\](?:\s*\n\s*#\[[^\]]*\])*\s*\n\s*fn\s+(\w+)\s*\(")?,
-            proptest_block: Regex::new(r"(?s)proptest!\s*\{(.*?)\}")?,
-            inner_fn: Regex::new(r"fn\s+(\w+)\s*\(")?,
+            test_fn: Regex::new(
+                r"#\[test\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\s*\([^)]*\))?\s+)?fn\s+(\w+)\s*\(",
+            )?,
         })
     }
 
     fn extract(&self, source: &str) -> BTreeSet<String> {
+        // Blank string literals, raw strings, and comments first so
+        // test-shaped text inside fixtures or documentation is not counted
+        // as a real test. Inside `proptest! { ... }` blocks the test fns
+        // still carry `#[test]`, so the primary regex above already finds
+        // them; no secondary scan is needed (and a bare `fn` scan would
+        // false-positive on helpers).
+        let source = strip_strings_and_comments(source);
         let mut names = BTreeSet::new();
-        for cap in self.test_fn.captures_iter(source) {
+        for cap in self.test_fn.captures_iter(&source) {
             if let Some(m) = cap.get(1) {
                 names.insert(m.as_str().to_string());
-            }
-        }
-
-        // Match fn <name> inside proptest! blocks — these look like:
-        //   fn name(  (inside a proptest! { ... } macro)
-        // We detect proptest blocks and extract fn names within them.
-        for block in self.proptest_block.captures_iter(source) {
-            if let Some(body) = block.get(1) {
-                for cap in self.inner_fn.captures_iter(body.as_str()) {
-                    if let Some(m) = cap.get(1) {
-                        names.insert(m.as_str().to_string());
-                    }
-                }
             }
         }
 
@@ -73,6 +72,186 @@ impl TestPatterns {
 /// Also extracts test names from `proptest! { ... #[test] fn name(` blocks.
 pub fn extract_test_names(source: &str) -> Result<BTreeSet<String>, regex::Error> {
     Ok(TestPatterns::compile()?.extract(source))
+}
+
+/// Blank out string literals, raw strings, and comments so test-shaped
+/// text inside fixtures or documentation is not counted as a real test.
+/// Newlines are preserved so the cleaned text keeps the source layout.
+fn strip_strings_and_comments(source: &str) -> String {
+    let chars: Vec<char> = source.chars().collect();
+    let mut cleaned: Vec<char> = Vec::with_capacity(chars.len());
+    let mut i = 0usize;
+    let blank = |cleaned: &mut Vec<char>, c: char| {
+        cleaned.push(if c == '\n' { '\n' } else { ' ' });
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        // Line comment
+        if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                blank(&mut cleaned, chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment (Rust block comments nest)
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            let mut depth = 1usize;
+            blank(&mut cleaned, c);
+            blank(&mut cleaned, '*');
+            i += 2;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    blank(&mut cleaned, chars[i]);
+                    blank(&mut cleaned, '*');
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    blank(&mut cleaned, chars[i]);
+                    blank(&mut cleaned, '/');
+                    i += 2;
+                } else {
+                    blank(&mut cleaned, chars[i]);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Byte string b"...", byte raw br#"..."#, C string c"...",
+        // and raw C string cr#"..."# all share the same literal shapes.
+        // Like the `r` branch below, require a non-identifier predecessor so
+        // an identifier that merely ends in `b`/`c` (e.g. `bb"..."`, which
+        // lexes as ident plus a normal string) is not misread as a prefixed
+        // literal.
+        if matches!(c, 'b' | 'c')
+            && matches!(chars.get(i + 1), Some('"') | Some('r'))
+            && !matches!(cleaned.last(), Some(prev) if prev.is_alphanumeric() || *prev == '_')
+        {
+            if chars.get(i + 1) == Some(&'"') {
+                blank(&mut cleaned, c);
+                blank(&mut cleaned, '"');
+                i += 2;
+                while i < chars.len() {
+                    let current = chars[i];
+                    blank(&mut cleaned, current);
+                    i += 1;
+                    if current == '\\' && i < chars.len() {
+                        blank(&mut cleaned, chars[i]);
+                        i += 1;
+                    } else if current == '"' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let mut hashes = 0usize;
+            while chars.get(i + 2 + hashes) == Some(&'#') {
+                hashes += 1;
+            }
+            if chars.get(i + 2 + hashes) == Some(&'"') {
+                for _ in 0..hashes + 3 {
+                    blank(&mut cleaned, ' ');
+                }
+                i += 3 + hashes;
+                while i < chars.len() {
+                    let is_close =
+                        chars[i] == '"' && (0..hashes).all(|h| chars.get(i + 1 + h) == Some(&'#'));
+                    blank(&mut cleaned, chars[i]);
+                    i += 1;
+                    if is_close {
+                        for _ in 0..hashes {
+                            if i < chars.len() {
+                                blank(&mut cleaned, chars[i]);
+                                i += 1;
+                            }
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        // Raw string: r, then hashes, then a quote
+        if c == 'r' {
+            let mut hashes = 0usize;
+            while chars.get(i + 1 + hashes) == Some(&'#') {
+                hashes += 1;
+            }
+            if chars.get(i + 1 + hashes) == Some(&'"')
+                && !matches!(cleaned.last(), Some(prev) if prev.is_alphanumeric() || *prev == '_')
+            {
+                // Blank exactly the opener bytes (`r`, hashes, quote) so the
+                // cleaned text keeps the source layout.
+                for _ in 0..hashes + 2 {
+                    blank(&mut cleaned, ' ');
+                }
+                i += 2 + hashes;
+                while i < chars.len() {
+                    let is_close =
+                        chars[i] == '"' && (0..hashes).all(|h| chars.get(i + 1 + h) == Some(&'#'));
+                    blank(&mut cleaned, chars[i]);
+                    i += 1;
+                    if is_close {
+                        for _ in 0..hashes {
+                            if i < chars.len() {
+                                blank(&mut cleaned, chars[i]);
+                                i += 1;
+                            }
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        // Normal string literal
+        if c == '"' {
+            blank(&mut cleaned, c);
+            i += 1;
+            while i < chars.len() {
+                let current = chars[i];
+                blank(&mut cleaned, current);
+                i += 1;
+                if current == '\\' && i < chars.len() {
+                    blank(&mut cleaned, chars[i]);
+                    i += 1;
+                } else if current == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Char literal (but not a lifetime): skip its contents. The escape
+        // scan window covers every valid escape (`'\u{10FFFF}'` is the
+        // longest at 12 source chars); anything longer is not a char
+        // literal, and emitting its chars verbatim can neither hide a real
+        // test nor forge a phantom `#[test]`.
+        if c == '\'' {
+            let first = chars.get(i + 1).copied();
+            let close = match first {
+                Some('\\') => {
+                    let mut j = i + 2;
+                    while j < chars.len() && chars[j] != '\'' && j <= i + 10 {
+                        j += 1;
+                    }
+                    (j < chars.len() && chars[j] == '\'').then_some(j)
+                }
+                Some(_) => (chars.get(i + 2) == Some(&'\'')).then_some(i + 2),
+                None => None,
+            };
+            if let Some(end) = close {
+                while i <= end {
+                    blank(&mut cleaned, chars[i]);
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        cleaned.push(c);
+        i += 1;
+    }
+    cleaned.into_iter().collect()
 }
 
 /// Extract scenario names from the scenario index markdown content.

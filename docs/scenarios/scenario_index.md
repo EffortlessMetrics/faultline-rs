@@ -1,6 +1,6 @@
 # Scenario Index
 
-This index catalogs every BDD scenario and property test in the faultline workspace. Each entry includes the scenario name, problem description, fixture or generator, crate(s) exercised, artifact(s) produced or validated, invariant or property asserted, related references, and enriched metadata (scenario tier, requirement IDs, artifact contract, mutation surface, criticality, ownership hint, human review required).
+This index catalogs every Rust BDD scenario and property test under `crates/`, plus the release-workflow Python tests listed in the mixed-source section. The Python tests under `tools/sdlc/tests/` are maintained with that tooling and are out of scope for this atlas. Each entry includes the scenario name, problem description, fixture or generator, crate(s) exercised, artifact(s) produced or validated, invariant or property asserted, related references, and enriched metadata (scenario tier, requirement IDs, artifact contract, mutation surface, criticality, ownership hint, human review required).
 
 Scenarios are organized by crate tier following the verification matrix.
 
@@ -107,6 +107,7 @@ _No dedicated tests. Enum types are exercised transitively through `faultline-ty
 | `to_shell_script_with_policy_no_scrub_when_disabled` | Scrub-disabled shell script leaves secrets in place | `arb_env_pairs()` | faultline-types | — | Policy: none | Req 9.5 | domain | Req 9.5 | — | faultline-types | P1 | faultline-types | no |
 | `to_shell_script_with_policy_scrubs_secrets_in_shell_script` | Scrub-enabled shell script redacts secret values | `KNOWN_SECRETS` | faultline-types | — | Secret scrubbing | Req 9.2 | domain | Req 9.2 | — | faultline-types | P1 | faultline-types | no |
 | `to_shell_script_with_policy_skips_invalid_env_keys` | Invalid env keys are skipped in shell script | Mixed keys | faultline-types | — | Input validation | — | domain | — | — | faultline-types | P1 | faultline-types | no |
+| `to_shell_script_invalid_env_key_cannot_inject_lines` | Env key with newline cannot inject script lines | Key with embedded newline | faultline-types | — | Injection resistance | — | domain | — | — | faultline-types | P0 | faultline-types | no |
 | `prop_redaction_idempotence` | Redacting an already-redacted report yields the same report | `arb_analysis_report()` | faultline-types | — | Idempotence | Req 9.5 | domain | Req 9.5 | — | faultline-types | P0 | faultline-types | yes |
 | `prop_redaction_round_trip_structural_validity` | Report stays structurally valid after redact + re-deserialize | `arb_analysis_report()` | faultline-types | — | Structural validity | Req 9.1 | domain | Req 9.1 | — | faultline-types | P0 | faultline-types | yes |
 
@@ -252,6 +253,13 @@ _No dedicated tests. Enum types are exercised transitively through `faultline-ty
 | `shutdown_reports_failed_group_signal` | Group signal errors are surfaced and the direct child is reaped | Native quiet child and injected group error | faultline-probe-exec | — | Incomplete shutdown | #59 | adapter | #59 | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
 | `incomplete_shutdown_transfers_child_to_reaper` | A child still alive at the shutdown deadline is kept until reaped | Native child blocked on a test-owned pipe | faultline-probe-exec | — | Bounded shutdown and late reap | #59 | adapter | #59 | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
 | `shutdown_distinguishes_abandoned_output_from_eof` | Read and polling errors report abandoned output | Injected pipe errors and native child fixtures | faultline-probe-exec | — | Honest shutdown diagnostics | #59 | adapter | #59 | — | faultline-probe-exec | P1 | faultline-probe-exec | no |
+| `capped_output_discards_beyond_cap` | Probe output buffer stays bounded past its cap | CappedOutput pushes | faultline-probe-exec | — | Memory bound | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
+| `probe_timeout_enforced_for_continuous_output` | A continuously spewing probe is killed at its timeout | Shell probe with infinite output | faultline-probe-exec | — | Timeout enforcement | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
+| `probe_returns_when_grandchild_holds_stdout_open` | Probe returns when a grandchild holds stdout open | Shell probe with background sleep | faultline-probe-exec | — | Timeout bound | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
+| `wait_bounded_gives_up_on_live_child` | Bounded wait returns instead of hanging on a live child | Unkilled sleep helper | faultline-probe-exec | — | Timeout bound | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
+| `drain_remaining_preserves_queued_stderr_when_stdout_held_open` | Held-open stdout cannot starve queued stderr in the post-exit drain | Held channel sender plus queued chunk | faultline-probe-exec | — | Output completeness | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
+| `probe_stderr_survives_grandchild_holding_stdout_open` | Real probe stderr survives a grandchild holding stdout open | Shell probe with background sleep plus stderr marker | faultline-probe-exec | — | Output completeness | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
+| `probe_kills_descendant_tree_on_timeout` | Timed-out probe kills its descendant tree on Windows | Shell probe spawning a detached sleeper (Windows) | faultline-probe-exec | — | Descendant termination | — | adapter | — | — | faultline-probe-exec | P0 | faultline-probe-exec | no |
 
 ### faultline-store
 
@@ -431,6 +439,9 @@ _No dedicated tests. Enum types are exercised transitively through `faultline-ty
 | `help_output_describes_all_flags` | --help output lists all expected flags | CLI --help | faultline-rs | — | Flag completeness | — | app | — | — | faultline-rs | P1 | faultline-rs | no |
 | `help_output_describes_reproduce_subcommand` | --help output describes reproduce subcommand | CLI --help | faultline-rs | — | Subcommand completeness | Req 4.3 | app | Req 4.3 | — | faultline-rs | P1 | faultline-rs | no |
 | `golden_cli_help` | Golden snapshot of CLI --help text | CLI --help | faultline-rs | help snapshot | Golden contract | Req 3.4 | app | Req 3.4 | — | faultline-rs | P0 | faultline-rs | yes |
+| `probe_bounds_accept_defaults` | Default probe flag bounds are accepted | CLI validator inputs | faultline-rs | — | Bound acceptance | — | app | — | — | faultline-rs | P1 | faultline-rs | no |
+| `probe_bounds_reject_unbounded_values` | Zero or excessive timeout and retries, and zero max-probes, are rejected | CLI validator inputs | faultline-rs | — | Bound rejection | — | app | — | — | faultline-rs | P0 | faultline-rs | no |
+| `invalid_input_errors_map_to_exit_four` | Invalid-input errors map to exit code 4 and execution errors to 2 | Hand-built errors | faultline-rs | — | Exit code mapping | — | app | — | — | faultline-rs | P0 | faultline-rs | no |
 | `exit_code_0_for_first_bad` | FirstBad outcome maps to exit code 0 | Hand-built outcome | faultline-rs | — | Exit code mapping | — | app | — | — | faultline-rs | P0 | faultline-rs | no |
 | `exit_code_1_for_suspect_window` | SuspectWindow outcome maps to exit code 1 | Hand-built outcome | faultline-rs | — | Exit code mapping | — | app | — | — | faultline-rs | P0 | faultline-rs | no |
 | `exit_code_3_for_inconclusive` | Inconclusive outcome maps to exit code 3 | Hand-built outcome | faultline-rs | — | Exit code mapping | — | app | — | — | faultline-rs | P0 | faultline-rs | no |
@@ -511,6 +522,11 @@ _No dedicated tests. Enum types are exercised transitively through `faultline-ty
 | `slugify_works` | Slugify produces correct kebab-case | Fixed strings | xtask | — | String transformation | — | app | — | — | xtask | P2 | xtask | no |
 | `extract_test_names_finds_standard_tests` | Test name extraction finds #[test] functions | Sample source | xtask | — | Extraction correctness | — | app | — | — | xtask | P1 | xtask | no |
 | `extract_test_names_finds_proptest_fns` | Test name extraction finds proptest functions | Sample source | xtask | — | Extraction correctness | — | app | — | — | xtask | P1 | xtask | no |
+| `extract_test_names_ignores_string_literals` | Test-shaped text inside string literals is not counted as a test | Source with raw-string fixture | xtask | — | Extraction soundness | — | app | — | — | xtask | P0 | xtask | no |
+| `extract_test_names_ignores_nested_comments_and_byte_strings` | Test-shaped text inside nested comments and byte strings is not counted | Source with nested comment and byte raw fixture | xtask | — | Extraction soundness | — | app | — | — | xtask | P1 | xtask | no |
+| `extract_test_names_finds_same_line_and_pub_tests` | Same-line and pub test declarations are extracted | Source with same-line and pub test fns | xtask | — | Extraction correctness | — | app | — | — | xtask | P1 | xtask | no |
+| `extract_test_names_ignores_c_string_phantoms` | Test-shaped text inside C and raw C strings is not counted | Source with C-string fixtures | xtask | — | Extraction soundness | — | app | — | — | xtask | P0 | xtask | no |
+| `extract_test_names_ignores_identifier_ending_in_prefix_letter` | Identifier plus normal string is not misread as a prefixed literal | Source with identifier abutting a string | xtask | — | Extraction soundness | — | app | — | — | xtask | P2 | xtask | no |
 | `extract_index_entries_parses_table` | Scenario index table parsing works | Sample Markdown table | xtask | — | Parse correctness | — | app | — | — | xtask | P1 | xtask | no |
 | `check_consistency_reports_symmetric_difference` | Consistency check reports missing/extra entries | Mismatched sets | xtask | — | Diff correctness | — | app | — | — | xtask | P0 | xtask | no |
 | `check_consistency_perfect_match_is_ok` | Consistency check passes for matching sets | Identical sets | xtask | — | Happy path | — | app | — | — | xtask | P1 | xtask | no |
@@ -543,11 +559,6 @@ _No dedicated tests. Enum types are exercised transitively through `faultline-ty
 | `check_links_reports_broken` | Broken links reported as error | TempDir + broken link | xtask | — | Error reporting | Req 10.2 | app | Req 10.2 | — | xtask | P1 | xtask | no |
 | `collect_markdown_files_finds_root_and_docs` | Markdown file collection finds root and docs/ files | TempDir + nested Markdown | xtask | — | File discovery | Req 10.2 | app | Req 10.2 | — | xtask | P1 | xtask | no |
 | `fixture_repo_has_three_commits` | Smoke test fixture repo has expected commit count | GitRepoBuilder | xtask | — | Fixture correctness | Req 10.1 | app | Req 10.1 | — | xtask | P1 | xtask | no |
-| `extract_test_names` | Test name extraction function works correctly | Sample source | xtask | — | Extraction correctness | — | app | — | — | xtask | P2 | xtask | no |
-| `my_test_one` | Test data: standard #[test] function detected by scanner | Test data in scenarios.rs | xtask | — | Scanner test data | — | app | — | — | xtask | P2 | xtask | no |
-| `my_test_two` | Test data: second #[test] function detected by scanner | Test data in scenarios.rs | xtask | — | Scanner test data | — | app | — | — | xtask | P2 | xtask | no |
-| `name` | Test data: proptest function name detected by scanner | Test data in scenarios.rs | xtask | — | Scanner test data | — | app | — | — | xtask | P2 | xtask | no |
-| `prop_something` | Test data: proptest function detected by scanner | Test data in scenarios.rs | xtask | — | Scanner test data | — | app | — | — | xtask | P2 | xtask | no |
 | `schema_drift_error_message_format` | Schema drift error message has correct format | Modified schema | xtask | — | Error message format | Req 8.3 | app | Req 8.3 | — | xtask | P1 | xtask | no |
 | `tool_detection_error_message_format` | Tool detection error message format is correct | Random tool names | xtask | — | P44: Error message format | Req 5.7 | app | Req 5.7 | — | xtask | P0 | xtask | yes |
 | `ci_contract_broken_message_contains_contract_name` | CI contract broken message contains contract name | Random contract names | xtask | — | P46: CI message format | Req 8.7 | app | Req 8.7 | — | xtask | P0 | xtask | yes |

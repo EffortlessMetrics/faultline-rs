@@ -114,6 +114,11 @@ impl ProbeSpec {
     }
 }
 
+/// Maximum flake-detection retries a single probe may use.
+pub const MAX_PROBE_RETRIES: u32 = 10;
+/// Maximum wall-clock seconds a single probe may run.
+pub const MAX_PROBE_TIMEOUT_SECONDS: u64 = 86_400;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchPolicy {
     pub max_probes: usize,
@@ -385,6 +390,15 @@ fn shell_escape(s: &str) -> String {
     s.replace('\'', "'\\''")
 }
 
+/// Render an invalid env key inside a shell comment. Control characters
+/// (including newlines) become spaces so an untrusted key cannot break
+/// out of the comment and inject extra script lines.
+fn skipped_key_label(key: &str) -> String {
+    key.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// Validate that a string is a valid POSIX shell identifier: `[A-Za-z_][A-Za-z0-9_]*`
 pub fn is_valid_shell_identifier(s: &str) -> bool {
     let mut chars = s.chars();
@@ -418,7 +432,10 @@ impl ReproductionCapsule {
         // env exports (capsule-level)
         for (key, value) in &self.env {
             if !is_valid_shell_identifier(key) {
-                script.push_str(&format!("# skipped invalid env key: {}\n", key));
+                script.push_str(&format!(
+                    "# skipped invalid env key: {}\n",
+                    skipped_key_label(key)
+                ));
                 continue;
             }
             let display_value = if policy.redact_env {
@@ -441,7 +458,10 @@ impl ReproductionCapsule {
                 // Export probe-level env vars (same validation)
                 for (key, value) in probe_env {
                     if !is_valid_shell_identifier(key) {
-                        script.push_str(&format!("# skipped invalid env key: {}\n", key));
+                        script.push_str(&format!(
+                            "# skipped invalid env key: {}\n",
+                            skipped_key_label(key)
+                        ));
                         continue;
                     }
                     let display_value = if policy.redact_env {
@@ -465,7 +485,10 @@ impl ReproductionCapsule {
                 // Export probe-level env vars (same validation)
                 for (key, value) in probe_env {
                     if !is_valid_shell_identifier(key) {
-                        script.push_str(&format!("# skipped invalid env key: {}\n", key));
+                        script.push_str(&format!(
+                            "# skipped invalid env key: {}\n",
+                            skipped_key_label(key)
+                        ));
                         continue;
                     }
                     let display_value = if policy.redact_env {
@@ -1566,6 +1589,29 @@ mod tests {
         assert!(script.contains("export _ok='val'"));
         assert!(script.contains("# skipped invalid env key: 1INVALID"));
         assert!(script.contains("export VALID_KEY='val2'"));
+    }
+
+    #[test]
+    fn to_shell_script_invalid_env_key_cannot_inject_lines() {
+        let capsule = ReproductionCapsule {
+            commit: CommitId("abc".into()),
+            predicate: ProbeSpec::Exec {
+                kind: ProbeKind::Test,
+                program: "cargo".into(),
+                args: vec!["test".into()],
+                env: vec![],
+                timeout_seconds: 60,
+            },
+            env: vec![("bad\nkey = injected".into(), "val".into())],
+            working_dir: "/tmp".into(),
+            timeout_seconds: 60,
+        };
+        let script = capsule.to_shell_script_with_policy(&RedactionPolicy::none());
+        assert!(script.contains("# skipped invalid env key: bad key = injected"));
+        assert!(
+            !script.lines().any(|line| line == "key = injected"),
+            "newline in env key must not create a new script line: {script}"
+        );
     }
 
     #[test]
