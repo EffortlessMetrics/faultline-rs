@@ -34,7 +34,7 @@ SUPPORTS = {"faultline-app", "faultline-codes", "faultline-git", "faultline-juni
 PUBLISHED = {"faultline-codes", "faultline-types", "faultline-junit",
              "faultline-loader", "faultline-localization"}
 PUBLIC = SUPPORTS | {"faultline-rs"}
-PRIVATE = {"faultline-fixtures", "faultline-qual", "xtask"}
+PRIVATE = {"faultline-fixtures", "faultline-qual", "faultline-queue", "xtask"}
 LEGACY = {"sha": "a2c59ef1cedfee120762a4e7727b62224e57a8e7",
           "tree": "66deea4bc3e0a490eda8e08f4392dead3f62c177", "tag": "v0.0.1",
           "tag_object": "bd1d904ef84f6f0bc6f2b361de9bc6931bc74fa0"}

@@ -153,7 +153,7 @@ class SyntheticRelease:
         (root / "README.md").write_bytes(NEW_README)
         (root / "LICENSE").write_bytes(LICENSE)
         members = ["crates/faultline-cli" if name == "faultline-rs" else "crates/" + name for name in ORDER]
-        members += ["crates/faultline-fixtures", "crates/faultline-qual", "crates/xtask"]
+        members += ["crates/faultline-fixtures", "crates/faultline-qual", "crates/faultline-queue", "crates/xtask"]
         (root / "Cargo.toml").write_text("[workspace]\nmembers = " + json.dumps(members) + '\n[workspace.package]\nversion = "0.0.1"\nlicense = "Apache-2.0"\nrust-version = "1.93"\nrepository = "' + REPOSITORY + '"\n')
         for name in ORDER:
             source = root / ("crates/faultline-cli" if name == "faultline-rs" else "crates/" + name)
@@ -161,7 +161,7 @@ class SyntheticRelease:
             (source / "Cargo.toml").write_bytes(self.manifests[name])
             (source / "src").mkdir(exist_ok=True)
             (source / ("src/main.rs" if name == "faultline-rs" else "src/lib.rs")).write_bytes(b"// Generated fixture only\n")
-        for name in ("faultline-fixtures", "faultline-qual", "xtask"):
+        for name in ("faultline-fixtures", "faultline-qual", "faultline-queue", "xtask"):
             source = root / "crates" / name
             source.mkdir(parents=True, exist_ok=True)
             (source / "Cargo.toml").write_text('[package]\nname = "' + name + '"\nversion = "0.0.1"\npublish = false\n')

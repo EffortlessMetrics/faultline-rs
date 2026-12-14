@@ -30,6 +30,10 @@
 
 ### Added
 
+- Reference merge-queue diagnosis and recovery controller (`faultline-queue`, private): per-check prefix localization, isolated reconstructed-change tests, bounded delta debugging for individually-passing interaction subsets, residual diagnosis for multiple independent faults, machine-readable recovery reports, recovery plans, stale-evidence refusal, and verification of reconstructed queues with observation reuse.
+- Observable queue integration port and deterministic Git materializer (`QueueIntegrationPort`, `merge-tree`/`commit-tree`) plus real PR-branch `MergeQueueFixtureBuilder` and predicate scripts for qualification.
+- Operational qualification for 20-PR recovery scenarios (single bad PR, two independent bad PRs, interaction), repaired regressions, multiple checks, multi-commit PRs, budget exhaustion, conflicting changes, stale evidence, failed recovery, every 20-commit regression position, 50/100-commit queues, build-dependent probes, cold/warm/resume/invalidation, interrupted resumption, concurrency, and Linux cancellation.
+
 - Precise boundary evidence: `BoundaryBasis` now reports `observed_adjacent { unexamined }`, `sampled_no_contradiction { probed, unexamined }`, or `exhaustive`; bounded sampling never implies absence of a violation and exhaustive mode observes every revision (or reports the remaining unexamined count when `max_probes` truncates it). Add explicit `--monotonicity off|sample|sample:N|exhaustive` (with `--verify-monotonicity` kept as the sample alias), validate zero samples, and bump the report contract to `schema_version` `0.4.0`.
 
 - Budgeted monotonicity verification (`--verify-monotonicity`): after the adjacent boundary, probe the tail for a later repair and report a non-monotonic window when one exists. Off by default so the cheap search stays cheap.

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use faultline_types::{
     AnalysisReport, AnalysisRequest, CheckedOutRevision, CommitId, HistoryMode, PathChange,
-    ProbeObservation, ProbeSpec, Result, RevisionSequence, RevisionSpec, RunHandle,
+    ProbeObservation, ProbeSpec, QueueEntry, Result, RevisionSequence, RevisionSpec, RunHandle,
 };
 
 pub trait HistoryPort {
@@ -29,6 +29,18 @@ pub trait CheckoutPort {
 
 pub trait ProbePort {
     fn run(&self, checkout: &CheckedOutRevision, probe: &ProbeSpec) -> Result<ProbeObservation>;
+}
+
+/// Materialize cumulative synthetic states for an ordered subset of queue
+/// entries without mutating the caller's checked-out branch.
+///
+/// The returned commits are in entry order: each commit represents the
+/// baseline plus the entries up to and including that index, and its
+/// first-parent chain adds exactly one entry per step. Materialization must
+/// be deterministic for the same baseline, entry order, and heads so
+/// observations can be reused safely by content identity.
+pub trait QueueIntegrationPort {
+    fn integrate(&self, base: &CommitId, entries: &[QueueEntry]) -> Result<Vec<CommitId>>;
 }
 
 pub trait RunStorePort {

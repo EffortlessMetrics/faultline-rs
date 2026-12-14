@@ -113,6 +113,14 @@ pub struct QualOutcome {
     pub _store_dir: TempDir,
 }
 
+/// Outcome of a qualification run against a caller-owned store directory.
+pub struct StoredQualOutcome {
+    pub outcome: LocalizationOutcome,
+    pub executions: usize,
+    pub observed_revisions: usize,
+    pub elapsed: Duration,
+}
+
 /// Run a complete `localize` against `commits[good_idx..=bad_idx]` in
 /// `repo_dir` with `probe` for every revision. Returns the verdict or the
 /// operator-facing error (e.g. `InvalidInput` for unusable endpoints).
@@ -124,15 +132,50 @@ pub fn run_qual_queue(
     probe: ProbeSpec,
     policy: QualPolicy,
 ) -> Result<QualOutcome, FaultlineError> {
+    let store_dir = TempDir::new().map_err(|err| FaultlineError::Store(err.to_string()))?;
+    let outcome = run_qual_queue_with_store(
+        repo_dir,
+        commits,
+        good_idx,
+        bad_idx,
+        probe,
+        policy,
+        store_dir.path(),
+        faultline_app::LocalizeOptions::default(),
+    )?;
+    Ok(QualOutcome {
+        outcome: outcome.outcome,
+        executions: outcome.executions,
+        observed_revisions: outcome.observed_revisions,
+        elapsed: outcome.elapsed,
+        _store_dir: store_dir,
+    })
+}
+
+/// Run a qualification localization against an existing store directory so
+/// callers can qualify resumption, reuse, invalidation, and interruption.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Qualification helper mirrors the localization request fields so tests stay explicit."
+)]
+pub fn run_qual_queue_with_store(
+    repo_dir: &Path,
+    commits: &[CommitId],
+    good_idx: usize,
+    bad_idx: usize,
+    probe: ProbeSpec,
+    policy: QualPolicy,
+    store_root: &Path,
+    options: faultline_app::LocalizeOptions,
+) -> Result<StoredQualOutcome, FaultlineError> {
     let good = commits
         .get(good_idx)
         .ok_or_else(|| FaultlineError::InvalidInput("good index out of range".to_string()))?;
     let bad = commits
         .get(bad_idx)
         .ok_or_else(|| FaultlineError::InvalidInput("bad index out of range".to_string()))?;
-    let store_dir = TempDir::new().map_err(|err| FaultlineError::Store(err.to_string()))?;
     let git = GitAdapter::new(repo_dir)?;
-    let store = FileRunStore::new(store_dir.path().to_path_buf())?;
+    let store = FileRunStore::new(store_root.to_path_buf())?;
     let probe_counter = CountingProbe::new(ExecProbeAdapter);
     let app = FaultlineApp::new(&git, &git, &probe_counter, &store);
     let request = AnalysisRequest {
@@ -151,14 +194,13 @@ pub fn run_qual_queue(
         },
     };
     let started = Instant::now();
-    let localized = app.localize(request)?;
+    let localized = app.localize_with_options(request, options)?;
     let elapsed = started.elapsed();
     let observed_revisions = localized.report.observations.len();
-    Ok(QualOutcome {
+    Ok(StoredQualOutcome {
         outcome: localized.report.outcome,
         executions: probe_counter.executions(),
         observed_revisions,
         elapsed,
-        _store_dir: store_dir,
     })
 }

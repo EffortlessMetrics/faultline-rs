@@ -119,3 +119,11 @@ should qualify it as an operated tool: diagnosing large merge queues (20+
 PRs), multiple/interacting regressions, flake-vs-regression
 discrimination, attribution quality with reproducible evidence, and probe /
 checkout / CI-compute economics feeding automated merge-queue recovery.
+
+
+## 9. Next campaign: operational diagnostic utility (disposition)
+
+- #103 evidence semantics: implemented in `BoundaryBasis` (`observed_adjacent`, `sampled_no_contradiction`, `exhaustive`) and explicit `--monotonicity` modes; schema version `0.4.0`.
+- #106 multiple faults/interactions: implemented in the reference queue controller (`faultline-queue`) with reconstructed-change isolation, bounded delta debugging, per-check attribution, and honest inconclusive/budget/unapplicable outcomes; qualified in `faultline-qual/tests/queue_recovery.rs`.
+- #108 reference merge-queue recovery loop: implemented with machine-readable `RecoveryReport`, proposal/verification separation, stale-evidence refusal, and verified reconstructed queues for one bad PR, two independent bad PRs, and an interaction pair.
+- #107 scale/economics: 20-position sweep, 50/100-commit queues, build-dependent probe, cold/warm/resume/invalidation, interruption resumption, concurrent investigations, and Linux cancellation qualified in `faultline-qual/tests/scale_economics.rs`.

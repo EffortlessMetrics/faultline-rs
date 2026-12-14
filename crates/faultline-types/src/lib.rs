@@ -31,6 +31,15 @@ pub enum FaultlineError {
     Io(String),
     #[error("serialization error: {0}")]
     Serde(String),
+    /// A queue entry could not be reconstructed onto the requested baseline
+    /// or subset (for example a merge conflict), so its behavior cannot be
+    /// attributed by testing it independently.
+    #[error("integration error: {0}")]
+    Integration(String),
+    /// The explicitly configured execution budget was exhausted before the
+    /// requested diagnostic investigation finished.
+    #[error("budget exhausted: {0}")]
+    BudgetExhausted(String),
 }
 
 impl From<std::io::Error> for FaultlineError {
@@ -352,6 +361,66 @@ impl LocalizationOutcome {
         }
         self
     }
+}
+
+/// One ordered merge-queue entry: an external identity (usually a PR id) and
+/// the commit whose tree represents the change to integrate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QueueEntry {
+    pub id: String,
+    pub head: CommitId,
+}
+
+/// An observed reconstructed state used as causal evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExperimentEvidence {
+    /// Queue entry ids included in the reconstructed state, in queue order.
+    pub entries: Vec<String>,
+    /// The synthetic commit that was checked out and probed.
+    pub commit: CommitId,
+    /// The observed result of the check on that state.
+    pub class: ObservationClass,
+}
+
+/// How a finding was established.
+///
+/// Prefix search identifies an observed failing boundary. Causal attribution
+/// requires testing reconstructed changes or subsets; interaction findings
+/// record both the individually passing states and the combined failing state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum AttributionBasis {
+    /// Only the ordered prefix sequence was observed; no reconstructed-change
+    /// test has yet distinguished independent failure from interaction or
+    /// confirmed which PR is responsible.
+    PrefixObserved {
+        last_good: CommitId,
+        first_bad: CommitId,
+    },
+    /// The implicated change was reconstructed on the baseline and failed
+    /// independently of the rest of the queue.
+    IsolatedFailure { isolated_commit: CommitId },
+    /// A minimal subset of entries fails together, and every member passed
+    /// when tested individually.
+    Interaction {
+        minimal_subset: Vec<String>,
+        individual_passing: Vec<ExperimentEvidence>,
+        combined_failing: ExperimentEvidence,
+    },
+    /// Attribution could not be completed within the configured guarantees or
+    /// budget.
+    Unresolved { reasons: Vec<String> },
+}
+
+/// A machine-readable diagnostic finding for one queue check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DiagnosticFinding {
+    pub check_id: String,
+    pub implicated_entries: Vec<String>,
+    pub commits: Vec<CommitId>,
+    pub basis: AttributionBasis,
+    /// Verified boundary basis from the prefix search when one was used.
+    pub boundary_basis: Option<BoundaryBasis>,
+    pub confidence: Confidence,
 }
 
 impl LocalizationOutcome {

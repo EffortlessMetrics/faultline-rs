@@ -17,6 +17,7 @@ members = [
   "crates/faultline-junit",
   "crates/xtask",
   "crates/faultline-qual",
+  "crates/faultline-queue",
 ]
 resolver = "2"
 

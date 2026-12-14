@@ -24,6 +24,8 @@ tempfile = "3"
 [dev-dependencies]
 faultline-fixtures = { path = "../faultline-fixtures", version = "0.1.0" }
 faultline-localization = { path = "../faultline-localization", version = "0.1.0" }
+faultline-queue = { path = "../faultline-queue", version = "0.1.0" }
+serde_json.workspace = true
 
 [lints]
 workspace = true
