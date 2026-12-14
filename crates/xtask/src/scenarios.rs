@@ -222,20 +222,33 @@ fn strip_strings_and_comments(source: &str) -> String {
             }
             continue;
         }
-        // Char literal (but not a lifetime): skip its contents. The escape
-        // scan window covers every valid escape (`'\u{10FFFF}'` is the
-        // longest at 12 source chars); anything longer is not a char
-        // literal, and emitting its chars verbatim can neither hide a real
-        // test nor forge a phantom `#[test]`.
+        // Char literal (but not a lifetime): skip its contents. Escapes are
+        // consumed structurally rather than within a fixed source window:
+        // `'\''` must not mistake its escaped apostrophe for the closing
+        // delimiter, and `'\u{41______}'` (underscores are valid after the
+        // hex digits) has no useful length bound. Emitting either literal's
+        // chars verbatim can hide a real test or forge a phantom `#[test]`.
         if c == '\'' {
-            let first = chars.get(i + 1).copied();
-            let close = match first {
+            let close = match chars.get(i + 1).copied() {
                 Some('\\') => {
                     let mut j = i + 2;
-                    while j < chars.len() && chars[j] != '\'' && j <= i + 10 {
+                    if chars.get(j).copied() == Some('u') && chars.get(j + 1) == Some(&'{') {
+                        // Unicode escape: scan to the closing brace.
+                        j += 2;
+                        while j < chars.len() && chars[j] != '}' {
+                            j += 1;
+                        }
+                        if j < chars.len() {
+                            j += 1;
+                        }
+                    } else if chars.get(j).copied() == Some('x') {
+                        // Hex escape: `\x` plus exactly two hex digits.
+                        j = (j + 3).min(chars.len());
+                    } else if chars.get(j).is_some() {
+                        // Short escape: consume exactly one character.
                         j += 1;
                     }
-                    (j < chars.len() && chars[j] == '\'').then_some(j)
+                    (chars.get(j) == Some(&'\'')).then_some(j)
                 }
                 Some(_) => (chars.get(i + 2) == Some(&'\'')).then_some(i + 2),
                 None => None,
@@ -356,5 +369,72 @@ pub fn read_scenario_index(root: &Path) -> BTreeSet<String> {
     match std::fs::read_to_string(&index_path) {
         Ok(content) => extract_index_entries(&content),
         Err(_) => BTreeSet::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(source: &str) -> BTreeSet<String> {
+        match extract_test_names(source) {
+            Ok(names) => names,
+            Err(err) => {
+                assert!(false, "scanner regex must compile: {err}");
+                BTreeSet::new()
+            }
+        }
+    }
+
+    #[test]
+    fn escaped_apostrophe_literal_does_not_hide_later_tests() {
+        // The escaped apostrophe used to be accepted as the closing
+        // delimiter, leaving the real one to start a phantom literal that
+        // blanked the rest of the file.
+        let source = r#"
+macro_rules! discard { ($($t:tt)*) => {}; }
+discard! { '\'' '"' }
+#[test]
+fn real_test() {}
+"#;
+        assert!(names(source).contains("real_test"));
+    }
+
+    #[test]
+    fn unicode_escape_underscores_do_not_hide_later_tests() {
+        // Underscores are valid after the hex digits, so the literal is
+        // longer than any fixed scan window.
+        let source = r#"
+macro_rules! discard { ($($t:tt)*) => {}; }
+discard! { '\u{41______}' '"' }
+#[test]
+fn real_test() {}
+"#;
+        assert!(names(source).contains("real_test"));
+    }
+
+    #[test]
+    fn hex_escape_literals_do_not_hide_later_tests() {
+        // `\x27` is an apostrophe, so stopping at the first post-backslash
+        // character would expose its closing quote as a new opener.
+        let source = r#"
+macro_rules! discard { ($($t:tt)*) => {}; }
+discard! { '\x41' '\x27' '"' }
+#[test]
+fn real_test() {}
+"#;
+        assert!(names(source).contains("real_test"));
+    }
+
+    #[test]
+    fn lifetimes_are_not_mistaken_for_char_literals() {
+        let source = r#"
+fn borrow<'a>(value: &'a str) -> &'a str { value }
+#[test]
+fn real_test() {}
+"#;
+        let found = names(source);
+        assert!(found.contains("real_test"));
+        assert_eq!(found.len(), 1);
     }
 }

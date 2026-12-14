@@ -149,6 +149,8 @@ impl<'a> FaultlineApp<'a> {
                 break;
             };
 
+            let sequence_index = reserve_sequence_index(&mut next_sequence_index)?;
+
             let observation = if retries > 0 {
                 // Flake-aware: probe 1 + retries times, compute FlakeSignal
                 let total_attempts = 1 + retries as usize;
@@ -167,8 +169,7 @@ impl<'a> FaultlineApp<'a> {
             };
 
             let mut observation = observation;
-            observation.sequence_index = next_sequence_index;
-            next_sequence_index += 1;
+            observation.sequence_index = sequence_index;
 
             // Full-log persistence: if stdout/stderr was truncated, save full logs
             self.persist_truncated_logs(&run, &observation);
@@ -268,6 +269,8 @@ impl<'a> FaultlineApp<'a> {
             let retries = request.policy.flake_policy.retries;
             let stability_threshold = request.policy.flake_policy.stability_threshold;
 
+            let sequence_index = reserve_sequence_index(next_sequence_index)?;
+
             let observation = if retries > 0 {
                 let total_attempts = 1 + retries as usize;
                 let mut results: Vec<faultline_types::ProbeObservation> =
@@ -284,8 +287,7 @@ impl<'a> FaultlineApp<'a> {
             };
 
             let mut observation = observation;
-            observation.sequence_index = *next_sequence_index;
-            *next_sequence_index += 1;
+            observation.sequence_index = sequence_index;
 
             // Full-log persistence for boundary probes
             self.persist_truncated_logs(run, &observation);
@@ -389,6 +391,21 @@ impl<'a> FaultlineApp<'a> {
             ObservationClass::Indeterminate
         }
     }
+}
+
+/// Reserve the next observation sequence index before running a probe.
+///
+/// Sequence indices order observations for deterministic reporting and for
+/// resume, so they must never wrap. Reserving up front means a probe is not
+/// executed at all when its result could not be indexed; the run fails with
+/// `Domain` instead of saving an observation that would sort ahead of a
+/// cached one.
+fn reserve_sequence_index(next: &mut u64) -> Result<u64> {
+    let reserved = *next;
+    *next = reserved.checked_add(1).ok_or_else(|| {
+        FaultlineError::Domain("observation sequence_index exhausted".to_string())
+    })?;
+    Ok(reserved)
 }
 
 #[cfg(test)]
@@ -1615,5 +1632,22 @@ mod tests {
             "c2 should be unstable (2/3 < 1.0 threshold)"
         );
         Ok(())
+    }
+
+    #[test]
+    fn reserve_sequence_index_refuses_to_wrap() {
+        let mut next = 41u64;
+        assert_eq!(reserve_sequence_index(&mut next).ok(), Some(41));
+        assert_eq!(next, 42);
+
+        // At the last representable index the cursor cannot advance; the
+        // allocator must fail before a probe runs, not wrap to zero and let
+        // the next observation sort ahead of cached ones.
+        let mut exhausted = u64::MAX;
+        assert!(matches!(
+            reserve_sequence_index(&mut exhausted),
+            Err(FaultlineError::Domain(_))
+        ));
+        assert_eq!(exhausted, u64::MAX);
     }
 }
