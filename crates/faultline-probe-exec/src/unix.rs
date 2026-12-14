@@ -410,12 +410,14 @@ pub(super) fn capture(
     Ok(CapturedProbe {
         status: Some(status),
         timed_out,
+        // The Unix path accumulates without a cap; `run_with_limit` truncates
+        // the lossy UTF-8 preview later. A pipe still open when the bounded
+        // drain ended means output was cut short, so the preview must be
+        // marked incomplete rather than presented as the whole stream.
+        stdout_dropped: !pipes.stdout.eof,
+        stderr_dropped: !pipes.stderr.eof,
         stdout: pipes.stdout.bytes,
         stderr: pipes.stderr.bytes,
-        // The Unix path accumulates without a cap; `run_with_limit`
-        // truncates the lossy UTF-8 preview later.
-        stdout_dropped: false,
-        stderr_dropped: false,
     })
 }
 
@@ -498,7 +500,7 @@ mod tests {
         let script = format!(
             "sh -c 'while true; do echo beat >> \"{beat}\"; sleep 0.05; done' \
              >/dev/null 2>&1 & \
-             i=0; while [ ! -s \"{beat}\" ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done; \
+             i=0; while [ ! -s \"{beat}\" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; \
              exit 0",
             beat = beat.display()
         );

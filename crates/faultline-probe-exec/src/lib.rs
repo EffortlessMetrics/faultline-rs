@@ -1880,7 +1880,7 @@ mod tests {
         let probe = ProbeSpec::Shell {
             kind: ProbeKind::Custom,
             shell: ShellKind::PowerShell,
-            script: "Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','while ($true) { Add-Content -LiteralPath $env:FAULTLINE_BEAT -Value beat; Start-Sleep -Milliseconds 50 }' -WindowStyle Hidden | Out-Null; for ($i = 0; $i -lt 200 -and -not (Test-Path $env:FAULTLINE_BEAT); $i++) { Start-Sleep -Milliseconds 10 }; exit 0".to_string(),
+            script: "Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','while ($true) { Add-Content -LiteralPath $env:FAULTLINE_BEAT -Value beat; Start-Sleep -Milliseconds 50 }' -WindowStyle Hidden | Out-Null; for ($i = 0; $i -lt 1000 -and -not (Test-Path $env:FAULTLINE_BEAT); $i++) { Start-Sleep -Milliseconds 10 }; exit 0".to_string(),
             env: vec![("FAULTLINE_BEAT".to_string(), beat_value)],
             timeout_seconds: 30,
         };

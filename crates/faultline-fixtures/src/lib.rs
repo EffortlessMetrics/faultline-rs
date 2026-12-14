@@ -259,7 +259,10 @@ impl QueueFixtureBuilder {
 /// probe timeout on `timeout`, exits 125 on `skip`, and follows the
 /// deterministic flaky pattern on `flaky` (see [`FLAKY_STATE_ENV`]).
 /// Single-quotes the marker path for sh and PowerShell; paths containing
-/// a single quote are not supported.
+/// a single quote are not supported. The `Cmd` variant implements only the
+/// `pass`/`fail` marks: `timeout`, `skip`, and `flaky` marks read as plain
+/// failures under `Cmd`, so queue scenarios using them must use `PosixSh`
+/// or `PowerShell`.
 pub fn queue_predicate_script(shell: ShellKind, marker_path: &str) -> String {
     let flaky_counter = match shell {
         ShellKind::PosixSh => format!(
@@ -684,6 +687,55 @@ mod tests {
         .build()?;
 
         assert_eq!(fixture.first_failing, None);
+
+        // The marker file is the oracle's ground truth: verify what each
+        // commit actually wrote, not just that the builder accepted a mark.
+        let expected = ["pass", "timeout", "skip", "flaky"];
+        for (commit, want) in fixture.commits.iter().zip(expected) {
+            let content = run_git(
+                fixture.dir.path(),
+                &["show", &format!("{}:queue-marker.txt", commit.0)],
+            )?;
+            assert_eq!(
+                content.trim(),
+                want,
+                "commit {} marker must be {want:?}",
+                commit.0
+            );
+        }
+
+        // Execute the generated sh oracle against each mark. The timeout
+        // mark sleeps for two minutes, so its execution is covered by the
+        // live qualification probes rather than here.
+        #[cfg(unix)]
+        {
+            let script = queue_predicate_script(ShellKind::PosixSh, "queue-marker.txt");
+            let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+            let marker = dir.path().join("queue-marker.txt");
+            let run = |value: &str, state: Option<&std::path::Path>| {
+                std::fs::write(&marker, value).map_err(|err| err.to_string())?;
+                let mut command = std::process::Command::new("sh");
+                command.args(["-c", &script]).current_dir(dir.path());
+                match state {
+                    Some(state) => command.env(FLAKY_STATE_ENV, state),
+                    None => command.env_remove(FLAKY_STATE_ENV),
+                };
+                let status = command.status().map_err(|err| err.to_string())?;
+                Ok::<Option<i32>, String>(status.code())
+            };
+
+            assert_eq!(run("pass", None)?, Some(0));
+            assert_eq!(run("fail", None)?, Some(1));
+            assert_eq!(run("skip", None)?, Some(125));
+            let state = dir.path().join("flaky-state");
+            let codes = vec![
+                run("flaky", Some(&state))?,
+                run("flaky", Some(&state))?,
+                run("flaky", Some(&state))?,
+            ];
+            assert_eq!(codes, vec![Some(1), Some(0), Some(0)]);
+        }
+
         Ok(())
     }
 }

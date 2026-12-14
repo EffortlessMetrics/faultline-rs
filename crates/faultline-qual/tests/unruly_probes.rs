@@ -156,10 +156,28 @@ fn timeout_at_boundary_yields_indeterminate_window() {
         }
     };
     match &outcome.outcome {
-        LocalizationOutcome::SuspectWindow { reasons, .. } => {
+        LocalizationOutcome::SuspectWindow {
+            reasons,
+            lower_bound_exclusive,
+            upper_bound_inclusive,
+            ..
+        } => {
             assert!(
                 reasons.contains(&AmbiguityReason::IndeterminateRevision),
                 "window must name the indeterminate revision, got: {reasons:?}"
+            );
+            assert_eq!(
+                *lower_bound_exclusive, fixture.commits[15],
+                "window must start at the last passing commit"
+            );
+            assert_eq!(
+                *upper_bound_inclusive, fixture.commits[17],
+                "window must end at the first failing commit after the hang"
+            );
+            assert!(
+                outcome.executions >= 4,
+                "boundaries and the window must actually have been probed, used {}",
+                outcome.executions
             );
         }
         other => {
@@ -211,10 +229,28 @@ fn skip_at_boundary_yields_skipped_window() {
         }
     };
     match &outcome.outcome {
-        LocalizationOutcome::SuspectWindow { reasons, .. } => {
+        LocalizationOutcome::SuspectWindow {
+            reasons,
+            lower_bound_exclusive,
+            upper_bound_inclusive,
+            ..
+        } => {
             assert!(
                 reasons.contains(&AmbiguityReason::SkippedRevision),
                 "window must name the skipped revision, got: {reasons:?}"
+            );
+            assert_eq!(
+                *lower_bound_exclusive, fixture.commits[15],
+                "window must start at the last passing commit"
+            );
+            assert_eq!(
+                *upper_bound_inclusive, fixture.commits[17],
+                "window must end at the first failing commit after the skip"
+            );
+            assert!(
+                outcome.executions >= 4,
+                "boundaries and the window must actually have been probed, used {}",
+                outcome.executions
             );
         }
         other => {

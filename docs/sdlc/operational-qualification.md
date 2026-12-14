@@ -24,7 +24,7 @@ topology it covers and its known limits.
 | Single persistent regression, middle (7) | 20 commits, linear | locally qualified | `single_regression_mid_queue` | — |
 | Single persistent regression, operator example (14) | 20 commits, linear | locally qualified | `single_regression_at_fourteen` | — |
 | Single persistent regression, tail (19) | 20 commits, linear | locally qualified | `single_regression_at_tail` | Transition is the last edge |
-| Unusable declared bad boundary | Repaired queue, head passes | locally qualified | `non_monotonic.rs::repaired_queue_head_passes_is_rejected` | Rejected as `InvalidBoundary`, exit 3 |
+| Unusable declared bad boundary | Repaired queue, head passes | locally qualified | `non_monotonic.rs::repaired_queue_head_passes_is_rejected` | Rejected as `InvalidBoundary`, exit 4 |
 | Regression repaired later (interior repair) | 20 commits, one repair | **known gap** (#103) | `non_monotonic.rs::interior_repair_is_misattributed_by_adjacent_search` | Adjacent search never observes the tail; reports high-confidence `FirstBad` for a non-persistent failure |
 | Non-monotonic reporting contract | Synthetic observations | locally qualified | `non_monotonic.rs::observing_a_repair_forces_a_non_monotonic_window` | Engine can express it; strategy does not yet produce it |
 | Untestable revision at the boundary (timeout) | 20 commits, hanging transition | locally qualified | `unruly_probes.rs::timeout_at_boundary_yields_indeterminate_window` | `SuspectWindow` + `IndeterminateRevision` |
