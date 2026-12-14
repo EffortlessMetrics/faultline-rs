@@ -3,3 +3,4 @@
 /faultline-report
 __pycache__/
 *.pyc
+/.faultline-shadow-state

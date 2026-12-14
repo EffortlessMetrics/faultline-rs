@@ -41,4 +41,7 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Test read-only merge-queue adapter
+        run: python3 -m unittest discover -s tools/merge_queue/tests -p 'test_*.py'
+
       - run: cargo xtask ci-fast

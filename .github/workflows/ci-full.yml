@@ -64,6 +64,7 @@ jobs:
       - name: Release contract and API compatibility checks
         run: |
           python3 .github/tests/test_release_workflow.py
+          python3 -m unittest discover -s tools/merge_queue/tests -p 'test_*.py'
           cargo xtask release-compat
 
       - run: cargo xtask ci-full

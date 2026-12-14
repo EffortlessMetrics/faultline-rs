@@ -165,6 +165,15 @@ reason = "Standard-library evidence publisher and preflight behavior tests for t
 covered_by = ["python3 -m unittest discover -s tools/sdlc/tests -p 'test_*.py'"]
 
 [[allow]]
+glob = "tools/merge_queue/**/*.py"
+kind = "workflow_tooling"
+owner = "release/ci"
+surface = "sdlc"
+classification = "tooling"
+reason = "Read-only GitHub merge-queue incident adapter and bounded shadow-mode runner behavior tests."
+covered_by = ["python3 -m unittest discover -s tools/merge_queue/tests -p 'test_*.py'"]
+
+[[allow]]
 path = "codecov.yml"
 kind = "ci_coverage_policy"
 owner = "release/ci"

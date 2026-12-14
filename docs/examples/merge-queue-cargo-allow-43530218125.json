@@ -1,0 +1,82 @@
+{
+  "base_sha": "04201b753ba38f5197011ff2494969128d2feb58",
+  "checks": [
+    {
+      "expected_failure_signature": "AssertionError",
+      "id": "queue-subject",
+      "probe": {
+        "Shell": {
+          "env": [],
+          "kind": "Test",
+          "script": "python3 scripts/test-merge-group-lifecycle.py",
+          "shell": "PosixSh",
+          "timeout_seconds": 120
+        }
+      }
+    }
+  ],
+  "entries": [
+    {
+      "head": "da3b0ed62c02a8eece421faff02e4291f235bfab",
+      "id": "pr-4778"
+    }
+  ],
+  "environment_fingerprint": "wsl-ubuntu-24.04.3-x86_64-python3.12.3",
+  "evidence": {
+    "baseline_state": "04201b753ba38f5197011ff2494969128d2feb58 already fails the same queue-subject check",
+    "job_conclusion": "failure",
+    "job_id": 132245762125,
+    "job_name": "queue-subject",
+    "merge_group_head_tree": "891b8fd0698f1586725d5583e40ab45d8aaca93d",
+    "pr_head_tree": "891b8fd0698f1586725d5583e40ab45d8aaca93d",
+    "workflow_run_id": 43530218125
+  },
+  "head_branch": "gh-readonly-queue/main/pr-4778-04201b753ba38f5197011ff2494969128d2feb58",
+  "head_sha": "53af39787e5d0550f43077c494724df80637ea77",
+  "incident_version": "0.1.0",
+  "integration_strategy": "squash",
+  "policy": {
+    "max_diagnosis_rounds": 32,
+    "max_subset_experiments": 16,
+    "max_total_probes": 32,
+    "require_failure_signature_match": true,
+    "require_reproduction_fidelity": true,
+    "require_verified_boundary": false,
+    "search": {
+      "flake_policy": {
+        "retries": 0,
+        "stability_threshold": 1.0
+      },
+      "max_probes": 64,
+      "monotonicity": "off"
+    }
+  },
+  "queue_generation": "cargo-allow:run-43530218125:53af39787e5d0550f43077c494724df80637ea77",
+  "repository": "github.com/EffortlessMetrics/cargo-allow",
+  "supplied_observations": [
+    {
+      "check_fingerprint": "dd2eb57cdb2f4b43",
+      "check_id": "queue-subject",
+      "class": "Pass",
+      "commit": "04201b753ba38f5197011ff2494969128d2feb58",
+      "environment_fingerprint": "github-actions-ubuntu-latest-2026-11-13",
+      "failure_signature": null,
+      "id": "check-run-131938601152",
+      "repository": "github.com/EffortlessMetrics/cargo-allow",
+      "source": "github-actions:run:43441103079:job:131938601152",
+      "tree": "da9d23c57f1dbb99cd0e1edb78571459a42c2339"
+    },
+    {
+      "check_fingerprint": "dd2eb57cdb2f4b43",
+      "check_id": "queue-subject",
+      "class": "Fail",
+      "commit": "53af39787e5d0550f43077c494724df80637ea77",
+      "environment_fingerprint": "github-actions-ubuntu-latest-2026-11-13",
+      "failure_signature": "AssertionError",
+      "id": "job-132245762125",
+      "repository": "github.com/EffortlessMetrics/cargo-allow",
+      "source": "github-actions:run:43530218125:job:132245762125",
+      "tree": "891b8fd0698f1586725d5583e40ab45d8aaca93d"
+    }
+  ]
+}

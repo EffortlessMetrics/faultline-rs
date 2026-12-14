@@ -1,0 +1,182 @@
+{
+  "authority": "none",
+  "deduplicated": false,
+  "duration_ms": 2743,
+  "environment_fingerprint": "wsl-ubuntu-24.04.3-x86_64-python3.12.3",
+  "exit_code": 1,
+  "faultline_report": {
+    "accounting": {
+      "cache_reuses": 0,
+      "checkouts": 1,
+      "integration_calls": 1,
+      "predicate_executions": 1,
+      "prefix_search_executions": 0,
+      "rejected_supplied_observations": 1,
+      "reused_observations": 0,
+      "search_runs": 0,
+      "subset_experiments": 0,
+      "total_probe_duration_ms": 2494,
+      "verification_executions": 0
+    },
+    "comparison": {
+      "faultline_cache_reuses": 0,
+      "faultline_predicate_executions": 1,
+      "faultline_prefix_search_executions": 0,
+      "faultline_queue_reconstruction_calls": 1,
+      "faultline_reused_observations": 0,
+      "faultline_search_runs": 0,
+      "faultline_subset_experiments": 0,
+      "faultline_verification_executions": 0,
+      "ideal_binary_probes": 1,
+      "naive_sequential_probes": 1,
+      "queue_entries": 1
+    },
+    "diagnosis": {
+      "accounting": {
+        "cache_reuses": 0,
+        "checkouts": 1,
+        "integration_calls": 1,
+        "predicate_executions": 1,
+        "prefix_search_executions": 0,
+        "rejected_supplied_observations": 1,
+        "reused_observations": 0,
+        "search_runs": 0,
+        "subset_experiments": 0,
+        "total_probe_duration_ms": 2494,
+        "verification_executions": 0
+      },
+      "base": "04201b753ba38f5197011ff2494969128d2feb58",
+      "checks": [
+        {
+          "expected_failure_signature": "AssertionError",
+          "id": "queue-subject",
+          "probe": {
+            "Shell": {
+              "env": [],
+              "kind": "Test",
+              "script": "python3 scripts/test-merge-group-lifecycle.py",
+              "shell": "PosixSh",
+              "timeout_seconds": 120
+            }
+          }
+        }
+      ],
+      "entries": [
+        {
+          "head": "da3b0ed62c02a8eece421faff02e4291f235bfab",
+          "id": "pr-4778"
+        }
+      ],
+      "evidence_fingerprint": "745b0ac83a78f738",
+      "experiments": [
+        {
+          "check_id": "queue-subject",
+          "class": "Fail",
+          "commit": "04201b753ba38f5197011ff2494969128d2feb58",
+          "entries": []
+        }
+      ],
+      "fidelity": {
+        "expected_commit": "53af39787e5d0550f43077c494724df80637ea77",
+        "expected_tree": "891b8fd0698f1586725d5583e40ab45d8aaca93d",
+        "reasons": [
+          "reconstructed queue tree 891b8fd0698f1586725d5583e40ab45d8aaca93d matches failed commit 53af39787e5d0550f43077c494724df80637ea77 under Squash integration"
+        ],
+        "reconstructed_commit": "e29495933aff910fcddff74eb181c42521161430",
+        "reconstructed_tree": "891b8fd0698f1586725d5583e40ab45d8aaca93d",
+        "status": "verified",
+        "strategy": "squash"
+      },
+      "findings": [
+        {
+          "basis": {
+            "Unresolved": {
+              "reasons": [
+                "baseline evaluated as Fail, expected Pass"
+              ]
+            }
+          },
+          "boundary_basis": null,
+          "check_id": "queue-subject",
+          "commits": [
+            "04201b753ba38f5197011ff2494969128d2feb58"
+          ],
+          "confidence": {
+            "label": "low",
+            "score": 25
+          },
+          "implicated_entries": []
+        }
+      ],
+      "policy": {
+        "max_diagnosis_rounds": 32,
+        "max_subset_experiments": 16,
+        "max_total_probes": 32,
+        "require_failure_signature_match": true,
+        "require_reproduction_fidelity": true,
+        "require_verified_boundary": false,
+        "search": {
+          "flake_policy": {
+            "retries": 0,
+            "stability_threshold": 1.0
+          },
+          "max_probes": 64,
+          "monotonicity": "off"
+        }
+      },
+      "rejected_evidence": [
+        {
+          "check_id": "queue-subject",
+          "reason": "environment fingerprint mismatch: manifest has Some(\"wsl-ubuntu-24.04.3-x86_64-python3.12.3\"), observation has 'github-actions-ubuntu-latest-2026-11-13'",
+          "supplied_id": "check-run-131938601152"
+        }
+      ],
+      "reproduction": {
+        "failing_checks": [
+          "queue-subject"
+        ],
+        "status": "baseline_not_good"
+      },
+      "reused_evidence": [],
+      "schema_version": "0.2.0",
+      "status": {
+        "status": "baseline_not_good"
+      },
+      "status_reasons": [
+        "baseline 04201b753ba38f5197011ff2494969128d2feb58 evaluated as Fail for check 'queue-subject'"
+      ]
+    },
+    "outcome": {
+      "reasons": [
+        "diagnosis status is BaselineNotGood, not Complete"
+      ],
+      "state": "refused"
+    },
+    "plan": {
+      "decision": {
+        "kind": "refused"
+      },
+      "evidence_fingerprint": "745b0ac83a78f738",
+      "kept_entries": [
+        "pr-4778"
+      ],
+      "notes": [],
+      "quarantined_entries": [],
+      "reasons": [
+        "diagnosis status is BaselineNotGood, not Complete"
+      ],
+      "schema_version": "0.2.0"
+    },
+    "schema_version": "0.2.0",
+    "verification": null,
+    "wall_clock_ms": 2736
+  },
+  "manifest_sha256": "24b392c3fc482d865aa98bbd6adca31d8f691ac27a0719167e320956546479b6",
+  "mode": "shadow",
+  "queue_generation": "cargo-allow:run-43530218125:53af39787e5d0550f43077c494724df80637ea77",
+  "repository_identity": "github.com/EffortlessMetrics/cargo-allow",
+  "schema_version": "0.1.0",
+  "status": "diagnosed",
+  "stderr_tail": "",
+  "stdout_tail": "schema       0.2.0\nfingerprint  745b0ac83a78f738\nstatus       BaselineNotGood\nplan         Refused\noutcome      Refused { reasons: [\"diagnosis status is BaselineNotGood, not Complete\"] }\nprobes       1\nreused       0 supplied, 0 cache\noutput       /tmp/faultline-shadow-sl89aoxd/recovery-report.json\n"
+}

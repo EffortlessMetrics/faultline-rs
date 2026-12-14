@@ -1,0 +1,205 @@
+{
+  "authority": "none",
+  "deduplicated": false,
+  "duration_ms": 6267,
+  "environment_fingerprint": "wsl-ubuntu-24.04.3-x86_64-python3.12.3",
+  "exit_code": 0,
+  "faultline_report": {
+    "accounting": {
+      "cache_reuses": 5,
+      "checkouts": 4,
+      "integration_calls": 1,
+      "predicate_executions": 2,
+      "prefix_search_executions": 0,
+      "rejected_supplied_observations": 2,
+      "reused_observations": 0,
+      "search_runs": 1,
+      "subset_experiments": 1,
+      "total_probe_duration_ms": 5111,
+      "verification_executions": 0
+    },
+    "comparison": {
+      "faultline_cache_reuses": 5,
+      "faultline_predicate_executions": 2,
+      "faultline_prefix_search_executions": 0,
+      "faultline_queue_reconstruction_calls": 1,
+      "faultline_reused_observations": 0,
+      "faultline_search_runs": 1,
+      "faultline_subset_experiments": 1,
+      "faultline_verification_executions": 0,
+      "ideal_binary_probes": 1,
+      "naive_sequential_probes": 1,
+      "queue_entries": 1
+    },
+    "diagnosis": {
+      "accounting": {
+        "cache_reuses": 4,
+        "checkouts": 4,
+        "integration_calls": 1,
+        "predicate_executions": 2,
+        "prefix_search_executions": 0,
+        "rejected_supplied_observations": 2,
+        "reused_observations": 0,
+        "search_runs": 1,
+        "subset_experiments": 1,
+        "total_probe_duration_ms": 5111,
+        "verification_executions": 0
+      },
+      "base": "4adbca9d0aad049021d4ef8478bec8f3dfe2c85d",
+      "checks": [
+        {
+          "expected_failure_signature": "AssertionError",
+          "id": "queue-subject",
+          "probe": {
+            "Shell": {
+              "env": [],
+              "kind": "Test",
+              "script": "python3 scripts/test-merge-group-lifecycle.py",
+              "shell": "PosixSh",
+              "timeout_seconds": 120
+            }
+          }
+        }
+      ],
+      "entries": [
+        {
+          "head": "cacda98e4b905b3f8b020a2419260a284fe0c961",
+          "id": "pr-4784"
+        }
+      ],
+      "evidence_fingerprint": "85b91bb2951f4e64",
+      "experiments": [
+        {
+          "check_id": "queue-subject",
+          "class": "Pass",
+          "commit": "4adbca9d0aad049021d4ef8478bec8f3dfe2c85d",
+          "entries": []
+        },
+        {
+          "check_id": "queue-subject",
+          "class": "Fail",
+          "commit": "7abbf0f3e579f901a8ecfcf9d1f7459e1c2fe82a",
+          "entries": [
+            "pr-4784"
+          ]
+        }
+      ],
+      "fidelity": {
+        "expected_commit": "04201b753ba38f5197011ff2494969128d2feb58",
+        "expected_tree": "da9d23c57f1dbb99cd0e1edb78571459a42c2339",
+        "reasons": [
+          "reconstructed queue tree da9d23c57f1dbb99cd0e1edb78571459a42c2339 matches failed commit 04201b753ba38f5197011ff2494969128d2feb58 under Squash integration"
+        ],
+        "reconstructed_commit": "7abbf0f3e579f901a8ecfcf9d1f7459e1c2fe82a",
+        "reconstructed_tree": "da9d23c57f1dbb99cd0e1edb78571459a42c2339",
+        "status": "verified",
+        "strategy": "squash"
+      },
+      "findings": [
+        {
+          "basis": {
+            "IsolatedFailure": {
+              "isolated_commit": "7abbf0f3e579f901a8ecfcf9d1f7459e1c2fe82a"
+            }
+          },
+          "boundary_basis": "exhaustive",
+          "check_id": "queue-subject",
+          "commits": [
+            "4adbca9d0aad049021d4ef8478bec8f3dfe2c85d",
+            "7abbf0f3e579f901a8ecfcf9d1f7459e1c2fe82a",
+            "7abbf0f3e579f901a8ecfcf9d1f7459e1c2fe82a"
+          ],
+          "confidence": {
+            "label": "high",
+            "score": 95
+          },
+          "implicated_entries": [
+            "pr-4784"
+          ]
+        }
+      ],
+      "policy": {
+        "max_diagnosis_rounds": 32,
+        "max_subset_experiments": 16,
+        "max_total_probes": 32,
+        "require_failure_signature_match": true,
+        "require_reproduction_fidelity": true,
+        "require_verified_boundary": false,
+        "search": {
+          "flake_policy": {
+            "retries": 0,
+            "stability_threshold": 1.0
+          },
+          "max_probes": 64,
+          "monotonicity": "off"
+        }
+      },
+      "rejected_evidence": [
+        {
+          "check_id": "queue-subject",
+          "reason": "environment fingerprint mismatch: manifest has Some(\"wsl-ubuntu-24.04.3-x86_64-python3.12.3\"), observation has 'github-actions-ubuntu-latest-2026-11-13'",
+          "supplied_id": "check-run-131805673030"
+        },
+        {
+          "check_id": "queue-subject",
+          "reason": "environment fingerprint mismatch: manifest has Some(\"wsl-ubuntu-24.04.3-x86_64-python3.12.3\"), observation has 'github-actions-ubuntu-latest-2026-11-13'",
+          "supplied_id": "job-131937114337"
+        }
+      ],
+      "reproduction": {
+        "failing_checks": [
+          "queue-subject"
+        ],
+        "mechanism_verified": true,
+        "status": "reproduced"
+      },
+      "reused_evidence": [],
+      "schema_version": "0.2.0",
+      "status": {
+        "status": "complete"
+      },
+      "status_reasons": []
+    },
+    "outcome": {
+      "final_entries": [],
+      "state": "recovered",
+      "verified_checks": [
+        "queue-subject"
+      ]
+    },
+    "plan": {
+      "decision": {
+        "kind": "proposed"
+      },
+      "evidence_fingerprint": "85b91bb2951f4e64",
+      "kept_entries": [],
+      "notes": [],
+      "quarantined_entries": [
+        "pr-4784"
+      ],
+      "reasons": [],
+      "schema_version": "0.2.0"
+    },
+    "schema_version": "0.2.0",
+    "verification": {
+      "checks": [
+        {
+          "check_id": "queue-subject",
+          "class": "Pass",
+          "commit": "4adbca9d0aad049021d4ef8478bec8f3dfe2c85d"
+        }
+      ],
+      "outcome": "verified",
+      "reconstructed_entries": []
+    },
+    "wall_clock_ms": 6256
+  },
+  "manifest_sha256": "77be30387446b23bd13c26653127f75395b07d89d2fd0df7f7125e5d32d1793a",
+  "mode": "shadow",
+  "queue_generation": "cargo-allow:run-43440661101:04201b753ba38f5197011ff2494969128d2feb58",
+  "repository_identity": "github.com/EffortlessMetrics/cargo-allow",
+  "schema_version": "0.1.0",
+  "status": "diagnosed",
+  "stderr_tail": "",
+  "stdout_tail": "schema       0.2.0\nfingerprint  85b91bb2951f4e64\nstatus       Complete\nplan         Proposed\noutcome      Recovered { final_entries: [], verified_checks: [\"queue-subject\"] }\nprobes       2\nreused       0 supplied, 5 cache\noutput       /tmp/faultline-shadow-js94n8wx/recovery-report.json\n"
+}
