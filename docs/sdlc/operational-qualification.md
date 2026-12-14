@@ -50,7 +50,7 @@ topology it covers and its known limits.
 | Scenario | Status | Evidence | Limits / notes |
 |----------|--------|----------|----------------|
 | Timeout containment, Windows | integrated | `probe_taskkill_fallback_contains_timeout_tree`, `probe_kills_descendant_tree_on_timeout` | Job Object kills the tree; fallback covers timeouts only |
-| Native Windows Job Object assignment | integrated | `probe_establishes_native_job_containment` | Fails if assignment silently degrades to `taskkill` |
+| Native Windows Job Object assignment | integrated | `probe_establishes_native_job_containment` | Child spawns `CREATE_SUSPENDED`, is assigned to the kill-on-close job, and only then resumes; falls back to bounded `taskkill` only when job setup fails |
 | Descendant outliving a normal exit, Windows | integrated | `probe_job_contains_descendant_after_normal_exit` | Kill-on-close |
 | Descendant closing both pipes, Linux | integrated | `unix.rs::descendant_with_closed_pipes_cannot_outlive_probe` | Group lifetime tracked separately from pipe EOF; the group signal is best-effort, so a member outside the privilege boundary can survive while the leader's verdict stands |
 | Drain deadline marks output incomplete | integrated | `drain_remaining_preserves_queued_stderr_when_stdout_held_open` | A stream still held open at the grace deadline is marked truncated rather than presented as complete |

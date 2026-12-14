@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Spawn Windows probes with `CREATE_SUSPENDED`, assign them to the kill-on-close Job Object before their first instruction, and only then resume their thread, closing the spawn-to-assign containment race (#100). Cap Unix output accumulation at the same 64 KiB per-stream limit as Windows (#101), bound detached reader threads campaign-wide at 32 with an explicit resource error on exhaustion, owner-mark scratch worktrees so concurrent investigation startup cannot reclaim an active checkout, and document execution-deadline vs cleanup-budget timeout semantics (#64).
+
 - Use the full Windows SDK `JOBOBJECT_BASIC_LIMIT_INFORMATION` layout (`PriorityClass`, `SchedulingClass`) with compile-time size/offset assertions, prove native job assignment in a regression test, and exercise the `taskkill` fallback separately instead of letting it mask job-setup failures.
 - Keep Unix probe-group lifetime independent of pipe EOF: observe leader exit with `waitid(WNOWAIT)`, signal the owned group unconditionally, then reap, so a descendant that closes both streams cannot keep mutating the checkout.
 - Keep the truncation marker when a captured stream is dropped at exactly the cap, retry interrupted reads, drain already-queued stderr at the shared drain deadline, hand unreaped probe children to a late reaper, and require a successful `tasklist` lookup before accepting descendant exit.

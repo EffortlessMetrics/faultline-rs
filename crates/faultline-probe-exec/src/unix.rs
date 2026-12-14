@@ -1,4 +1,4 @@
-use super::CapturedProbe;
+use super::{CapturedProbe, DEFAULT_TRUNCATION_LIMIT};
 use faultline_types::{FaultlineError, Result};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -24,11 +24,13 @@ const POST_SIGNAL_DRAIN: Duration = Duration::from_secs(1);
 struct Pipe<R> {
     reader: R,
     bytes: Vec<u8>,
+    cap: usize,
+    dropped: bool,
     eof: bool,
 }
 
 impl<R: AsRawFd + Read> Pipe<R> {
-    fn new(reader: R) -> io::Result<Self> {
+    fn new(reader: R, cap: usize) -> io::Result<Self> {
         let fd = reader.as_raw_fd();
         // SAFETY: The reader owns a live pipe descriptor. F_GETFL takes no extra argument.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -42,6 +44,8 @@ impl<R: AsRawFd + Read> Pipe<R> {
         Ok(Self {
             reader,
             bytes: Vec::new(),
+            cap,
+            dropped: false,
             eof: false,
         })
     }
@@ -67,7 +71,11 @@ impl<R: AsRawFd + Read> Pipe<R> {
         match self.reader.read(&mut buffer) {
             Ok(0) => self.eof = true,
             Ok(size) => {
-                self.bytes.extend(buffer.into_iter().take(size));
+                let keep = self.cap.saturating_sub(self.bytes.len()).min(size);
+                if keep < size {
+                    self.dropped = true;
+                }
+                self.bytes.extend_from_slice(&buffer[..keep]);
                 return Ok(true);
             }
             Err(err)
@@ -97,8 +105,8 @@ impl Pipes {
             .take()
             .ok_or_else(|| io::Error::other("probe stderr pipe missing"))?;
         Ok(Self {
-            stdout: Pipe::new(stdout)?,
-            stderr: Pipe::new(stderr)?,
+            stdout: Pipe::new(stdout, DEFAULT_TRUNCATION_LIMIT)?,
+            stderr: Pipe::new(stderr, DEFAULT_TRUNCATION_LIMIT)?,
         })
     }
 }
@@ -410,12 +418,13 @@ pub(super) fn capture(
     Ok(CapturedProbe {
         status: Some(status),
         timed_out,
-        // The Unix path accumulates without a cap; `run_with_limit` truncates
-        // the lossy UTF-8 preview later. A pipe still open when the bounded
-        // drain ended means output was cut short, so the preview must be
-        // marked incomplete rather than presented as the whole stream.
-        stdout_dropped: !pipes.stdout.eof,
-        stderr_dropped: !pipes.stderr.eof,
+        // Accumulation is capped at the same preview limit used on Windows,
+        // so a verbose or daemonized probe cannot grow this buffer without
+        // bound. A pipe still open when the bounded drain ended, or bytes
+        // discarded past the cap, both mark the preview as incomplete rather
+        // than presenting it as the whole stream.
+        stdout_dropped: !pipes.stdout.eof || pipes.stdout.dropped,
+        stderr_dropped: !pipes.stderr.eof || pipes.stderr.dropped,
         stdout: pipes.stdout.bytes,
         stderr: pipes.stderr.bytes,
     })
@@ -470,8 +479,25 @@ fn cleanup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixStream;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
+
+    #[test]
+    fn pipe_accumulation_is_capped_and_marks_dropped() -> io::Result<()> {
+        let (reader, mut writer) = UnixStream::pair()?;
+        let mut pipe = Pipe::new(reader, 8)?;
+        std::io::Write::write_all(&mut writer, b"abcdefghijklmnop")?;
+        drop(writer);
+        while pipe.drain_chunk()? {}
+        assert_eq!(pipe.bytes, b"abcdefgh");
+        assert!(
+            pipe.dropped,
+            "bytes past the cap must mark the stream dropped"
+        );
+        assert!(pipe.eof);
+        Ok(())
+    }
 
     fn require_already_reaped(pid: u32) -> io::Result<()> {
         let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
