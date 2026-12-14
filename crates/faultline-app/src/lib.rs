@@ -142,44 +142,62 @@ impl<'a> FaultlineApp<'a> {
         let mut probe_count = 0usize;
         let max_probes = session.max_probes();
         let retries = request.policy.flake_policy.retries;
-        let stability_threshold = request.policy.flake_policy.stability_threshold;
 
         while probe_count < max_probes {
             let Some(commit) = session.next_probe() else {
                 break;
             };
-
-            let sequence_index = reserve_sequence_index(&mut next_sequence_index)?;
-
-            let observation = if retries > 0 {
-                // Flake-aware: probe 1 + retries times, compute FlakeSignal
-                let total_attempts = 1 + retries as usize;
-                let mut results: Vec<faultline_types::ProbeObservation> =
-                    Vec::with_capacity(total_attempts);
-
-                for _ in 0..total_attempts {
-                    let obs = self.probe_commit(&request, &commit)?;
-                    results.push(obs);
-                }
-
-                Self::aggregate_retries(results, stability_threshold)?
-            } else {
-                // Default: single probe, no FlakeSignal
-                self.probe_commit(&request, &commit)?
-            };
-
-            let mut observation = observation;
-            observation.sequence_index = sequence_index;
-
-            // Full-log persistence: if stdout/stderr was truncated, save full logs
-            self.persist_truncated_logs(&run, &observation);
-
-            self.store.save_observation(&run, &observation)?;
-            session.record(observation)?;
+            self.probe_and_record(
+                &run,
+                &request,
+                &mut session,
+                &commit,
+                &mut next_sequence_index,
+                retries,
+            )?;
             probe_count += 1;
         }
 
-        let outcome = session.outcome();
+        // Optional escalation: the cheap search stops at the first adjacent
+        // pass/fail pair, so a regression repaired later in the queue is
+        // invisible. When enabled, spend bounded probes on the tail looking
+        // for a pass; finding one turns the result into an explicit
+        // non-monotonic window instead of a high-confidence `FirstBad`.
+        let verification_limit = match request.policy.monotonicity {
+            faultline_types::MonotonicityCheck::Off => 0,
+            faultline_types::MonotonicityCheck::Sample(limit) => limit,
+            faultline_types::MonotonicityCheck::Exhaustive => u32::MAX,
+        };
+        let mut verification_probes = 0u32;
+        while verification_probes < verification_limit && probe_count < max_probes {
+            let Some(commit) = session.next_tail_probe() else {
+                break;
+            };
+            self.probe_and_record(
+                &run,
+                &request,
+                &mut session,
+                &commit,
+                &mut next_sequence_index,
+                retries,
+            )?;
+            probe_count += 1;
+            verification_probes += 1;
+            if session.has_non_monotonic_evidence() {
+                break;
+            }
+        }
+
+        let basis = if session.all_observed() {
+            faultline_types::BoundaryBasis::Exhaustive
+        } else if verification_probes > 0 {
+            faultline_types::BoundaryBasis::TailSampled {
+                probed: verification_probes,
+            }
+        } else {
+            faultline_types::BoundaryBasis::AdjacentObserved
+        };
+        let outcome = session.outcome().with_boundary_basis(basis);
         let changed_paths = if let Some((from, to)) = outcome.boundary_pair() {
             self.history.changed_paths(from, to)?
         } else {
@@ -267,33 +285,7 @@ impl<'a> FaultlineApp<'a> {
 
         if !session.has_observation(&commit) {
             let retries = request.policy.flake_policy.retries;
-            let stability_threshold = request.policy.flake_policy.stability_threshold;
-
-            let sequence_index = reserve_sequence_index(next_sequence_index)?;
-
-            let observation = if retries > 0 {
-                let total_attempts = 1 + retries as usize;
-                let mut results: Vec<faultline_types::ProbeObservation> =
-                    Vec::with_capacity(total_attempts);
-
-                for _ in 0..total_attempts {
-                    let obs = self.probe_commit(request, &commit)?;
-                    results.push(obs);
-                }
-
-                Self::aggregate_retries(results, stability_threshold)?
-            } else {
-                self.probe_commit(request, &commit)?
-            };
-
-            let mut observation = observation;
-            observation.sequence_index = sequence_index;
-
-            // Full-log persistence for boundary probes
-            self.persist_truncated_logs(run, &observation);
-
-            self.store.save_observation(run, &observation)?;
-            session.record(observation)?;
+            self.probe_and_record(run, request, session, &commit, next_sequence_index, retries)?;
         }
 
         let observed = session
@@ -306,6 +298,39 @@ impl<'a> FaultlineApp<'a> {
             )));
         }
         Ok(())
+    }
+
+    /// Probe one commit, reserve its sequence index, persist and record it.
+    ///
+    /// Shared by boundary probes, narrowing probes, and tail verification so
+    /// index reservation and flake aggregation stay identical on every path.
+    fn probe_and_record(
+        &self,
+        run: &RunHandle,
+        request: &AnalysisRequest,
+        session: &mut LocalizationSession,
+        commit: &faultline_types::CommitId,
+        next_sequence_index: &mut u64,
+        retries: u32,
+    ) -> Result<()> {
+        let sequence_index = reserve_sequence_index(next_sequence_index)?;
+
+        let observation = if retries > 0 {
+            let total_attempts = 1 + retries as usize;
+            let mut results: Vec<ProbeObservation> = Vec::with_capacity(total_attempts);
+            for _ in 0..total_attempts {
+                results.push(self.probe_commit(request, commit)?);
+            }
+            Self::aggregate_retries(results, request.policy.flake_policy.stability_threshold)?
+        } else {
+            self.probe_commit(request, commit)?
+        };
+
+        let mut observation = observation;
+        observation.sequence_index = sequence_index;
+        self.persist_truncated_logs(run, &observation);
+        self.store.save_observation(run, &observation)?;
+        session.record(observation)
     }
 
     /// If stdout or stderr ends with "[truncated]", persist the (truncated)
@@ -624,6 +649,7 @@ mod tests {
             policy: SearchPolicy {
                 max_probes,
                 flake_policy: FlakePolicy::default(),
+                monotonicity: Default::default(),
             },
         }
     }
@@ -686,6 +712,7 @@ mod tests {
             policy: SearchPolicy {
                 max_probes,
                 flake_policy: FlakePolicy::default(),
+                monotonicity: Default::default(),
             },
         }
     }
@@ -1319,6 +1346,7 @@ mod tests {
                 last_good,
                 first_bad,
                 confidence,
+                ..
             } => {
                 assert_eq!(last_good.0, "c4", "last_good should be c4");
                 assert_eq!(first_bad.0, "c5", "first_bad should be c5");
@@ -1462,6 +1490,7 @@ mod tests {
                     retries,
                     stability_threshold,
                 },
+                monotonicity: Default::default(),
             },
         }
     }

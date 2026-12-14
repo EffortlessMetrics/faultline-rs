@@ -142,6 +142,7 @@ fn interior_repair_is_misattributed_by_adjacent_search() {
             last_good,
             first_bad,
             confidence,
+            ..
         } => {
             assert_eq!(*last_good, fixture.commits[9], "observed adjacent pass");
             assert_eq!(
@@ -171,6 +172,78 @@ fn interior_repair_is_misattributed_by_adjacent_search() {
     assert!(
         outcome.executions < QUEUE_LEN,
         "no exhaustive scan is performed today"
+    );
+    assert!(
+        outcome.elapsed < Duration::from_secs(300),
+        "must complete promptly, took {:?}",
+        outcome.elapsed
+    );
+}
+
+/// With budgeted tail verification enabled, the same repaired queue must be
+/// reported as a non-monotonic window rather than a high-confidence
+/// `FirstBad`. This is the contract the default-off search cannot meet; it is
+/// the reason the option exists.
+#[test]
+fn verification_finds_the_interior_repair() {
+    let mut marks = vec![QueueMark::Pass; 10];
+    marks.extend([QueueMark::Fail, QueueMark::Fail]);
+    marks.push(QueueMark::Pass);
+    marks.extend([QueueMark::Fail; 7]);
+    assert_eq!(marks.len(), QUEUE_LEN);
+    let fixture = match QueueFixtureBuilder::custom(marks).build() {
+        Ok(fixture) => fixture,
+        Err(err) => {
+            assert!(false, "fixture must build: {err}");
+            return;
+        }
+    };
+
+    let probe = marker_probe(platform_shell());
+    let policy = QualPolicy {
+        monotonicity: faultline_types::MonotonicityCheck::Sample(8),
+        ..QualPolicy::deterministic()
+    };
+    let outcome = match run_qual_queue(
+        fixture.dir.path(),
+        &fixture.commits,
+        0,
+        QUEUE_LEN - 1,
+        probe,
+        policy,
+    ) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            assert!(false, "non-monotonic queue must localize, got: {err:?}");
+            return;
+        }
+    };
+
+    match &outcome.outcome {
+        LocalizationOutcome::SuspectWindow {
+            reasons,
+            confidence,
+            ..
+        } => {
+            assert!(
+                reasons.contains(&AmbiguityReason::NonMonotonicEvidence),
+                "verification must surface the non-monotonic evidence, got: {reasons:?}"
+            );
+            assert_eq!(*confidence, Confidence::low());
+        }
+        other => {
+            assert!(
+                false,
+                "verification must not report a clean boundary, got: {other:?}"
+            );
+        }
+    }
+    // The tail search is bounded: binary narrowing plus at most the sample
+    // budget, never an exhaustive scan of 20 commits.
+    assert!(
+        outcome.executions <= 14,
+        "verification must stay bounded, used {} executions",
+        outcome.executions
     );
     assert!(
         outcome.elapsed < Duration::from_secs(300),

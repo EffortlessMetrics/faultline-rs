@@ -119,11 +119,33 @@ pub const MAX_PROBE_RETRIES: u32 = 10;
 /// Maximum wall-clock seconds a single probe may run.
 pub const MAX_PROBE_TIMEOUT_SECONDS: u64 = 86_400;
 
+/// How much post-boundary verification to run after the cheap search.
+///
+/// The default is [`Self::Off`]: a plain run reports only the adjacent
+/// transition it observed. Enabling verification spends extra probes looking
+/// for a pass after the failing boundary, which is what distinguishes a
+/// persistent regression from one repaired later in the history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MonotonicityCheck {
+    /// Do not probe beyond the adjacent boundary.
+    #[default]
+    Off,
+    /// Probe at most this many commits in the tail, halving the remaining
+    /// span each time; stop early when a pass (a repair) is found.
+    Sample(u32),
+    /// Probe the tail until no unobserved commit remains or `max_probes` is
+    /// reached.
+    Exhaustive,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchPolicy {
     pub max_probes: usize,
     #[serde(default)]
     pub flake_policy: FlakePolicy,
+    #[serde(default)]
+    pub monotonicity: MonotonicityCheck,
 }
 
 impl Default for SearchPolicy {
@@ -131,6 +153,7 @@ impl Default for SearchPolicy {
         Self {
             max_probes: 64,
             flake_policy: FlakePolicy::default(),
+            monotonicity: MonotonicityCheck::Off,
         }
     }
 }
@@ -218,12 +241,51 @@ impl Confidence {
     }
 }
 
+/// How much history the reported boundary was actually checked against.
+///
+/// This is deliberately explicit because the search is cheap by default:
+/// `AdjacentObserved` means a later repair cannot be ruled out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundaryBasis {
+    /// Only the two adjacent commits were probed.
+    #[default]
+    AdjacentObserved,
+    /// A bounded sample after the boundary was probed and no passing commit
+    /// was found there. A repair outside the sample is still possible.
+    TailSampled { probed: u32 },
+    /// Every revision in the sequence was probed.
+    Exhaustive,
+}
+
+impl std::fmt::Display for BoundaryBasis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AdjacentObserved => {
+                write!(
+                    f,
+                    "adjacent boundary observed; history after it not verified"
+                )
+            }
+            Self::TailSampled { probed } => {
+                write!(
+                    f,
+                    "tail sampled with {probed} probe(s); no repair found there"
+                )
+            }
+            Self::Exhaustive => write!(f, "every revision probed"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum LocalizationOutcome {
     FirstBad {
         last_good: CommitId,
         first_bad: CommitId,
         confidence: Confidence,
+        #[serde(default)]
+        basis: BoundaryBasis,
     },
     SuspectWindow {
         lower_bound_exclusive: CommitId,
@@ -234,6 +296,17 @@ pub enum LocalizationOutcome {
     Inconclusive {
         reasons: Vec<AmbiguityReason>,
     },
+}
+
+impl LocalizationOutcome {
+    /// Attach the verification basis to a boundary claim. Non-boundary
+    /// outcomes are returned unchanged.
+    pub fn with_boundary_basis(mut self, basis: BoundaryBasis) -> Self {
+        if let LocalizationOutcome::FirstBad { basis: current, .. } = &mut self {
+            *current = basis;
+        }
+        self
+    }
 }
 
 impl LocalizationOutcome {
@@ -1049,6 +1122,7 @@ mod tests {
                 last_good: CommitId("abc123".into()),
                 first_bad: CommitId("def456".into()),
                 confidence: Confidence::high(),
+                basis: BoundaryBasis::AdjacentObserved,
             },
             changed_paths: vec![PathChange {
                 status: ChangeStatus::Modified,
@@ -1293,6 +1367,7 @@ mod tests {
             last_good: CommitId("good".into()),
             first_bad: CommitId("bad".into()),
             confidence: Confidence::high(),
+            basis: BoundaryBasis::AdjacentObserved,
         };
         let pair = outcome.boundary_pair();
         assert_eq!(
@@ -1849,6 +1924,7 @@ mod tests {
         (1usize..128).prop_map(|max_probes| SearchPolicy {
             max_probes,
             flake_policy: FlakePolicy::default(),
+            monotonicity: MonotonicityCheck::Off,
         })
     }
 
@@ -1961,6 +2037,7 @@ mod tests {
                         last_good,
                         first_bad,
                         confidence,
+                        basis: BoundaryBasis::AdjacentObserved,
                     }
                 }
             ),

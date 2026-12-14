@@ -6,8 +6,9 @@ use faultline_probe_exec::ExecProbeAdapter;
 use faultline_render::ReportRenderer;
 use faultline_store::FileRunStore;
 use faultline_types::{
-    AnalysisRequest, FaultlineError, FlakePolicy, HistoryMode, LocalizationOutcome, ProbeSpec,
-    RedactionPolicy, RevisionSpec, RunComparison, SearchPolicy, ShellKind,
+    AnalysisRequest, FaultlineError, FlakePolicy, HistoryMode, LocalizationOutcome,
+    MonotonicityCheck, ProbeSpec, RedactionPolicy, RevisionSpec, RunComparison, SearchPolicy,
+    ShellKind,
 };
 use std::path::PathBuf;
 
@@ -54,6 +55,12 @@ struct Cli {
 
     #[arg(long, default_value_t = 64)]
     max_probes: usize,
+
+    /// Probe the tail after the first failing boundary, looking for a
+    /// regression repaired later in the queue (budgeted: at most 8 extra
+    /// probes). Off by default so a plain boundary search stays cheap.
+    #[arg(long, default_value_t = false)]
+    verify_monotonicity: bool,
 
     /// Explicit resume from cached observations (default behavior)
     #[arg(long, default_value_t = false)]
@@ -463,6 +470,11 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
             flake_policy: FlakePolicy {
                 retries: cli.retries,
                 stability_threshold: cli.stability_threshold,
+            },
+            monotonicity: if cli.verify_monotonicity {
+                MonotonicityCheck::Sample(8)
+            } else {
+                MonotonicityCheck::Off
             },
         },
     };
@@ -1009,6 +1021,7 @@ fn format_outcome(outcome: &LocalizationOutcome) -> String {
             last_good,
             first_bad,
             confidence,
+            ..
         } => {
             format!(
                 "FirstBad  last_good={} first_bad={} confidence={}({})",
@@ -1189,6 +1202,7 @@ mod tests {
             last_good: faultline_types::CommitId("aaa".into()),
             first_bad: faultline_types::CommitId("bbb".into()),
             confidence: Confidence::high(),
+            basis: Default::default(),
         };
         assert_eq!(outcome_to_operator_code(&outcome), OperatorCode::Success);
         assert_eq!(exit_code_for_operator_code(OperatorCode::Success), 0);
@@ -1407,6 +1421,7 @@ mod tests {
                         last_good,
                         first_bad,
                         confidence,
+                        basis: Default::default(),
                     }
                 }
             ),

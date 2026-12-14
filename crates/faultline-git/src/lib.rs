@@ -1212,6 +1212,7 @@ mod fixture_scenario_tests {
                 last_good,
                 first_bad,
                 confidence,
+                ..
             } => {
                 assert_eq!(last_good, repo.commits[2], "last_good should be commit-2");
                 assert_eq!(first_bad, repo.commits[3], "first_bad should be commit-3");

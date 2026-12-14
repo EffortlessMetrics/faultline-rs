@@ -47,6 +47,14 @@ The ideal outcome. The algorithm found an adjacent pass/fail pair with no ambigu
 
 This means the upper commit is the exact first-bad commit. Confidence is **high** (score 90).
 
+#### What a `FirstBad` claim rests on
+
+Binary narrowing stops as soon as the tightest pass/fail pair is adjacent, so on its own it cannot see a failure that a later commit repairs. A plain run therefore reports the boundary it observed and says so: `FirstBad` carries a `basis` of `adjacent_observed`, meaning only the two adjacent commits were probed and history after the failing commit was not examined.
+
+Pass `--verify-monotonicity` to escalate. Faultline then spends up to eight extra probes halving the unobserved tail after the boundary, looking for a passing commit. If it finds one, the result becomes a `SuspectWindow` with `NonMonotonicEvidence` (low confidence) instead of a clean boundary. If it finds none, the basis becomes `tail_sampled` with the number of probes spent, which still does not prove the whole tail is monotonic. When every revision has been probed, the basis is `exhaustive`.
+
+The default is deliberately cheap: a straightforward regression should not pay for an investigation its evidence does not call for.
+
 ### SuspectWindow
 
 The algorithm found a pass/fail boundary, but there is ambiguity within the window. Reasons include:

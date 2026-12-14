@@ -111,6 +111,7 @@ fn scenario_binary_search_on_8_commits_finds_exact_midpoint() -> TestResult<()> 
             first_bad,
             last_good,
             confidence,
+            ..
         } => {
             assert_eq!(first_bad, commit("c4"), "first_bad should be c4");
             assert_eq!(last_good, commit("c3"), "last_good should be c3");
@@ -146,6 +147,7 @@ fn scenario_two_commits_narrows_immediately() -> TestResult<()> {
             first_bad,
             last_good,
             confidence,
+            ..
         } => {
             assert_eq!(first_bad, commit("bad"), "first_bad should be 'bad'");
             assert_eq!(last_good, commit("good"), "last_good should be 'good'");
@@ -183,6 +185,7 @@ fn scenario_all_pass_except_last_still_finds_it() -> TestResult<()> {
             first_bad,
             last_good,
             confidence,
+            ..
         } => {
             assert_eq!(first_bad, commit("c4"), "first_bad should be c4");
             assert_eq!(last_good, commit("c3"), "last_good should be c3");

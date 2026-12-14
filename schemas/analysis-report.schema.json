@@ -165,6 +165,48 @@
         "DirectFile"
       ]
     },
+    "BoundaryBasis": {
+      "description": "How much history the reported boundary was actually checked against.\n\nThis is deliberately explicit because the search is cheap by default: `AdjacentObserved` means a later repair cannot be ruled out.",
+      "oneOf": [
+        {
+          "description": "Only the two adjacent commits were probed.",
+          "type": "string",
+          "enum": [
+            "adjacent_observed"
+          ]
+        },
+        {
+          "description": "A bounded sample after the boundary was probed and no passing commit was found there. A repair outside the sample is still possible.",
+          "type": "object",
+          "required": [
+            "tail_sampled"
+          ],
+          "properties": {
+            "tail_sampled": {
+              "type": "object",
+              "required": [
+                "probed"
+              ],
+              "properties": {
+                "probed": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Every revision in the sequence was probed.",
+          "type": "string",
+          "enum": [
+            "exhaustive"
+          ]
+        }
+      ]
+    },
     "ChangeStatus": {
       "type": "string",
       "enum": [
@@ -278,6 +320,14 @@
                 "last_good"
               ],
               "properties": {
+                "basis": {
+                  "default": "adjacent_observed",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/BoundaryBasis"
+                    }
+                  ]
+                },
                 "confidence": {
                   "$ref": "#/definitions/Confidence"
                 },
@@ -349,6 +399,40 @@
             }
           },
           "additionalProperties": false
+        }
+      ]
+    },
+    "MonotonicityCheck": {
+      "description": "How much post-boundary verification to run after the cheap search.\n\nThe default is [`Self::Off`]: a plain run reports only the adjacent transition it observed. Enabling verification spends extra probes looking for a pass after the failing boundary, which is what distinguishes a persistent regression from one repaired later in the history.",
+      "oneOf": [
+        {
+          "description": "Do not probe beyond the adjacent boundary.",
+          "type": "string",
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "description": "Probe at most this many commits in the tail, halving the remaining span each time; stop early when a pass (a repair) is found.",
+          "type": "object",
+          "required": [
+            "sample"
+          ],
+          "properties": {
+            "sample": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Probe the tail until no unobserved commit remains or `max_probes` is reached.",
+          "type": "string",
+          "enum": [
+            "exhaustive"
+          ]
         }
       ]
     },
@@ -652,6 +736,14 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
+        },
+        "monotonicity": {
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MonotonicityCheck"
+            }
+          ]
         }
       }
     },

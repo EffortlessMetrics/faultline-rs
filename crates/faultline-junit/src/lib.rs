@@ -209,6 +209,7 @@ mod tests {
             last_good: CommitId("abc123".into()),
             first_bad: CommitId("def456".into()),
             confidence: Confidence::high(),
+            basis: Default::default(),
         });
         let xml = to_junit_xml(&report, &RedactionPolicy::none())?;
         assert!(xml.contains("<testsuites>"));
@@ -257,6 +258,7 @@ mod tests {
             last_good: CommitId("abc123".into()),
             first_bad: CommitId("def456".into()),
             confidence: Confidence::high(),
+            basis: Default::default(),
         });
         let xml = to_junit_xml(&report, &RedactionPolicy::none())?;
         assert!(xml.contains("Observations:"));
