@@ -49,11 +49,19 @@ This means the upper commit is the exact first-bad commit. Confidence is **high*
 
 #### What a `FirstBad` claim rests on
 
-Binary narrowing stops as soon as the tightest pass/fail pair is adjacent, so on its own it cannot see a failure that a later commit repairs. A plain run therefore reports the boundary it observed and says so: `FirstBad` carries a `basis` of `adjacent_observed`, meaning only the two adjacent commits were probed and history after the failing commit was not examined.
+Binary narrowing stops as soon as the tightest observed pass/fail pair is adjacent, so on its own it cannot see a failure that a later commit repairs or an earlier failure masked by a passing revision. `FirstBad` therefore carries an explicit `basis` that states what was observed and what remains unexamined:
 
-Pass `--verify-monotonicity` to escalate. Faultline then spends up to eight extra probes halving the unobserved tail after the boundary, looking for a passing commit. If it finds one, the result becomes a `SuspectWindow` with `NonMonotonicEvidence` (low confidence) instead of a clean boundary. If it finds none, the basis becomes `tail_sampled` with the number of probes spent, which still does not prove the whole tail is monotonic. When every revision has been probed, the basis is `exhaustive`.
+- `observed_adjacent { unexamined: N }` — the reported last-good/first-bad pair was directly observed; `N` revisions in the sequence were never probed, so no claim is made outside the observed interval. This is the cheap default.
+- `sampled_no_contradiction { probed: P, unexamined: N }` — bounded verification spent `P` probes without finding a contradiction. `N` revisions remain unexamined; failing to find a repair does **not** prove its absence. Finding a contradiction instead yields `SuspectWindow` / `Inconclusive` with `NonMonotonicEvidence` and low confidence.
+- `exhaustive` — every revision in the supplied sequence was observed and no non-monotonic contradiction was found. This establishes the pass/fail/skip pattern for this predicate over these linear states, not arbitrary interactions between changes.
 
-The default is deliberately cheap: a straightforward regression should not pay for an investigation its evidence does not call for.
+Verification modes are explicit and opt-in:
+
+- `--monotonicity off` (default) is the cheap path.
+- `--monotonicity sample` (or `--verify-monotonicity`) spends up to 8 extra probes in the unobserved tail; `sample:N` sets an explicit budget.
+- `--monotonicity exhaustive` observes every unobserved revision until none remain or `max_probes` is reached. If the budget cuts the scan short, the basis remains `sampled_no_contradiction` with the unexamined count; it is never reported as exhaustive.
+
+Confidence describes the evidence for the reported pair, not the absence of other faults. More expensive investigation should be driven by evidence, requested guarantees, or explicit policy budgets.
 
 ### SuspectWindow
 

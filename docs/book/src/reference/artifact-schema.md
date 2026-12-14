@@ -14,7 +14,7 @@ cargo xtask generate-schema
 
 ## Schema version
 
-The `schema_version` field in `AnalysisReport` tracks the contract version. The current version is `0.1.0`. Breaking changes to the report structure require a version bump.
+The `schema_version` field in `AnalysisReport` tracks the contract version. The current version is `0.4.0`. Breaking changes to the report structure require a version bump.
 
 ## Top-level structure
 
@@ -23,7 +23,7 @@ The `AnalysisReport` object contains:
 | Field | Type | Description |
 |-------|------|-------------|
 | `run_id` | string | Unique identifier for this analysis run |
-| `schema_version` | string | Schema contract version (default `"0.1.0"`) |
+| `schema_version` | string | Schema contract version (default `"0.4.0"`) |
 | `created_at_epoch_seconds` | integer | Unix timestamp of report creation |
 | `request` | `AnalysisRequest` | The original analysis parameters |
 | `sequence` | `RevisionSequence` | The commit sequence that was searched |

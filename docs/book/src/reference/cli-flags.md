@@ -42,6 +42,8 @@ Supporting flags:
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--max-probes <N>` | integer | `64` | Maximum number of predicate invocations before stopping |
+| `--monotonicity <MODE>` | `off`, `sample`, `sample:<N>`, `exhaustive` | `off` | Non-monotonic verification budget. `sample` uses 8 probes; finding a contradiction reports a non-monotonic window; sampling without one does not prove absence. `exhaustive` observes every unobserved revision (bounded by `--max-probes`). |
+| `--verify-monotonicity` | bool | `false` | Alias for `--monotonicity sample`; conflicts with an explicit `--monotonicity` |
 
 ## Output flags
 

@@ -119,23 +119,30 @@ pub const MAX_PROBE_RETRIES: u32 = 10;
 /// Maximum wall-clock seconds a single probe may run.
 pub const MAX_PROBE_TIMEOUT_SECONDS: u64 = 86_400;
 
-/// How much post-boundary verification to run after the cheap search.
+/// How much non-monotonic verification to run after the cheap prefix search.
 ///
 /// The default is [`Self::Off`]: a plain run reports only the adjacent
-/// transition it observed. Enabling verification spends extra probes looking
-/// for a pass after the failing boundary, which is what distinguishes a
-/// persistent regression from one repaired later in the history.
+/// transition it observed and states how many revisions remain unexamined.
+/// Enabling verification spends extra probes looking for a contradiction
+/// (typically a pass after a fail, i.e. a repair). Finding one establishes
+/// observed non-monotonic behavior; failing to find one within a bounded
+/// sample does **not** establish its absence. Only scanning every revision
+/// can exclude an unexamined interval for this predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MonotonicityCheck {
-    /// Do not probe beyond the adjacent boundary.
+    /// Do not probe beyond the primary boundary search.
     #[default]
     Off,
-    /// Probe at most this many commits in the tail, halving the remaining
-    /// span each time; stop early when a pass (a repair) is found.
+    /// Probe at most this many previously unobserved revisions, using
+    /// midpoint selection within the unobserved tail. Stop early when a
+    /// contradiction is observed. Remaining revisions stay unexamined.
     Sample(u32),
-    /// Probe the tail until no unobserved commit remains or `max_probes` is
-    /// reached.
+    /// Probe every unobserved revision in the sequence (prefix and tail)
+    /// until none remain or `max_probes` is reached. Stop early only if a
+    /// contradiction is observed. This establishes the full pass/fail/skip
+    /// pattern for this predicate over the supplied sequence, not arbitrary
+    /// interactions between changes.
     Exhaustive,
 }
 
@@ -241,39 +248,77 @@ impl Confidence {
     }
 }
 
-/// How much history the reported boundary was actually checked against.
+/// What evidence the reported boundary rests on and what remains unexamined.
 ///
-/// This is deliberately explicit because the search is cheap by default:
-/// `AdjacentObserved` means a later repair cannot be ruled out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+/// A `FirstBad` boundary pair is always two directly observed adjacent
+/// commits (a passing revision followed by a failing one). The basis states
+///
+/// - whether more than that pair was checked,
+/// - how many probes verification spent, and
+/// - how many revisions in the supplied sequence were never observed.
+///
+/// Only [`Self::Exhaustive`] establishes the pass/fail pattern over the whole
+/// sequence for this predicate. Even that does not prove that no interacting
+/// subset of changes outside the linear prefixes can fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundaryBasis {
-    /// Only the two adjacent commits were probed.
-    #[default]
-    AdjacentObserved,
-    /// A bounded sample after the boundary was probed and no passing commit
-    /// was found there. A repair outside the sample is still possible.
-    TailSampled { probed: u32 },
-    /// Every revision in the sequence was probed.
+    /// Both commits in the reported pair were directly observed, and only the
+    /// primary search ran. `unexamined` revisions were never probed, so a
+    /// masked earlier failure or a later repair cannot be excluded.
+    ObservedAdjacent { unexamined: u32 },
+    /// A bounded verification pass probed `probed` previously unobserved
+    /// revisions without finding a contradiction. `unexamined` revisions still
+    /// were not observed; the absence of a violation is not established.
+    SampledNoContradiction { probed: u32, unexamined: u32 },
+    /// Every revision in the supplied sequence was observed and no
+    /// non-monotonic contradiction was found.
     Exhaustive,
+}
+
+impl Default for BoundaryBasis {
+    fn default() -> Self {
+        Self::ObservedAdjacent { unexamined: 0 }
+    }
+}
+
+impl BoundaryBasis {
+    /// Revisions in the sequence that were never observed under this basis.
+    pub fn unexamined(&self) -> u32 {
+        match self {
+            Self::ObservedAdjacent { unexamined }
+            | Self::SampledNoContradiction { unexamined, .. } => *unexamined,
+            Self::Exhaustive => 0,
+        }
+    }
+
+    /// Whether the whole supplied sequence was observed.
+    pub fn is_exhaustive(&self) -> bool {
+        matches!(self, Self::Exhaustive)
+    }
 }
 
 impl std::fmt::Display for BoundaryBasis {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AdjacentObserved => {
+            Self::ObservedAdjacent { unexamined } => {
                 write!(
                     f,
-                    "adjacent boundary observed; history after it not verified"
+                    "adjacent pair observed; {unexamined} revision(s) unexamined; \
+                     no claim outside the observed interval"
                 )
             }
-            Self::TailSampled { probed } => {
+            Self::SampledNoContradiction { probed, unexamined } => {
                 write!(
                     f,
-                    "tail sampled with {probed} probe(s); no repair found there"
+                    "sampled {probed} revision(s) with no contradiction; {unexamined} \
+                     revision(s) unexamined; absence of a violation is not proven"
                 )
             }
-            Self::Exhaustive => write!(f, "every revision probed"),
+            Self::Exhaustive => write!(
+                f,
+                "every revision observed; no non-monotonic contradiction in the supplied sequence"
+            ),
         }
     }
 }
@@ -835,6 +880,12 @@ pub struct ArtifactProvenance {
     pub artifact_source: Option<ArtifactSource>,
 }
 
+/// Current serialized `AnalysisReport` schema version.
+///
+/// Keep this in sync with `default_schema_version()` and bump it whenever the
+/// serialized report contract changes.
+pub const ANALYSIS_REPORT_SCHEMA_VERSION: &str = "0.4.0";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AnalysisReport {
     #[serde(default = "default_schema_version")]
@@ -857,7 +908,7 @@ pub struct AnalysisReport {
 }
 
 fn default_schema_version() -> String {
-    "0.3.0".to_string()
+    ANALYSIS_REPORT_SCHEMA_VERSION.to_string()
 }
 
 // --- Located Report ---
@@ -1122,7 +1173,7 @@ mod tests {
                 last_good: CommitId("abc123".into()),
                 first_bad: CommitId("def456".into()),
                 confidence: Confidence::high(),
-                basis: BoundaryBasis::AdjacentObserved,
+                basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
             },
             changed_paths: vec![PathChange {
                 status: ChangeStatus::Modified,
@@ -1367,7 +1418,7 @@ mod tests {
             last_good: CommitId("good".into()),
             first_bad: CommitId("bad".into()),
             confidence: Confidence::high(),
-            basis: BoundaryBasis::AdjacentObserved,
+            basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
         };
         let pair = outcome.boundary_pair();
         assert_eq!(
@@ -2037,7 +2088,7 @@ mod tests {
                         last_good,
                         first_bad,
                         confidence,
-                        basis: BoundaryBasis::AdjacentObserved,
+                        basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
                     }
                 }
             ),

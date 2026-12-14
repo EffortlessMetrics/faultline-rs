@@ -59,7 +59,7 @@
       "type": "string"
     },
     "schema_version": {
-      "default": "0.3.0",
+      "default": "0.4.0",
       "type": "string"
     },
     "sequence": {
@@ -166,29 +166,22 @@
       ]
     },
     "BoundaryBasis": {
-      "description": "How much history the reported boundary was actually checked against.\n\nThis is deliberately explicit because the search is cheap by default: `AdjacentObserved` means a later repair cannot be ruled out.",
+      "description": "What evidence the reported boundary rests on and what remains unexamined.\n\nA `FirstBad` boundary pair is always two directly observed adjacent commits (a passing revision followed by a failing one). The basis states\n\n- whether more than that pair was checked, - how many probes verification spent, and - how many revisions in the supplied sequence were never observed.\n\nOnly [`Self::Exhaustive`] establishes the pass/fail pattern over the whole sequence for this predicate. Even that does not prove that no interacting subset of changes outside the linear prefixes can fail.",
       "oneOf": [
         {
-          "description": "Only the two adjacent commits were probed.",
-          "type": "string",
-          "enum": [
-            "adjacent_observed"
-          ]
-        },
-        {
-          "description": "A bounded sample after the boundary was probed and no passing commit was found there. A repair outside the sample is still possible.",
+          "description": "Both commits in the reported pair were directly observed, and only the primary search ran. `unexamined` revisions were never probed, so a masked earlier failure or a later repair cannot be excluded.",
           "type": "object",
           "required": [
-            "tail_sampled"
+            "observed_adjacent"
           ],
           "properties": {
-            "tail_sampled": {
+            "observed_adjacent": {
               "type": "object",
               "required": [
-                "probed"
+                "unexamined"
               ],
               "properties": {
-                "probed": {
+                "unexamined": {
                   "type": "integer",
                   "format": "uint32",
                   "minimum": 0.0
@@ -199,7 +192,36 @@
           "additionalProperties": false
         },
         {
-          "description": "Every revision in the sequence was probed.",
+          "description": "A bounded verification pass probed `probed` previously unobserved revisions without finding a contradiction. `unexamined` revisions still were not observed; the absence of a violation is not established.",
+          "type": "object",
+          "required": [
+            "sampled_no_contradiction"
+          ],
+          "properties": {
+            "sampled_no_contradiction": {
+              "type": "object",
+              "required": [
+                "probed",
+                "unexamined"
+              ],
+              "properties": {
+                "probed": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "unexamined": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Every revision in the supplied sequence was observed and no non-monotonic contradiction was found.",
           "type": "string",
           "enum": [
             "exhaustive"
@@ -321,7 +343,11 @@
               ],
               "properties": {
                 "basis": {
-                  "default": "adjacent_observed",
+                  "default": {
+                    "observed_adjacent": {
+                      "unexamined": 0
+                    }
+                  },
                   "allOf": [
                     {
                       "$ref": "#/definitions/BoundaryBasis"
@@ -403,17 +429,17 @@
       ]
     },
     "MonotonicityCheck": {
-      "description": "How much post-boundary verification to run after the cheap search.\n\nThe default is [`Self::Off`]: a plain run reports only the adjacent transition it observed. Enabling verification spends extra probes looking for a pass after the failing boundary, which is what distinguishes a persistent regression from one repaired later in the history.",
+      "description": "How much non-monotonic verification to run after the cheap prefix search.\n\nThe default is [`Self::Off`]: a plain run reports only the adjacent transition it observed and states how many revisions remain unexamined. Enabling verification spends extra probes looking for a contradiction (typically a pass after a fail, i.e. a repair). Finding one establishes observed non-monotonic behavior; failing to find one within a bounded sample does **not** establish its absence. Only scanning every revision can exclude an unexamined interval for this predicate.",
       "oneOf": [
         {
-          "description": "Do not probe beyond the adjacent boundary.",
+          "description": "Do not probe beyond the primary boundary search.",
           "type": "string",
           "enum": [
             "off"
           ]
         },
         {
-          "description": "Probe at most this many commits in the tail, halving the remaining span each time; stop early when a pass (a repair) is found.",
+          "description": "Probe at most this many previously unobserved revisions, using midpoint selection within the unobserved tail. Stop early when a contradiction is observed. Remaining revisions stay unexamined.",
           "type": "object",
           "required": [
             "sample"
@@ -428,7 +454,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Probe the tail until no unobserved commit remains or `max_probes` is reached.",
+          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Stop early only if a contradiction is observed. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
           "type": "string",
           "enum": [
             "exhaustive"

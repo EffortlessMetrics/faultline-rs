@@ -38,7 +38,7 @@ expression: html
   <p>Run ID: <code>snapshot-run-001</code></p>
   <h2>Summary</h2>
   <div class="outcome-firstbad">
-  <p><strong>Exact boundary:</strong> bbb222 → ccc333 (confidence: 95 / high; basis: adjacent boundary observed; history after it not verified)</p>
+  <p><strong>Exact boundary:</strong> bbb222 → ccc333 (confidence: 95 / high; basis: adjacent pair observed; 0 revision(s) unexamined; no claim outside the observed interval)</p>
   </div>
   <p><strong>Probe fingerprint:</strong> <code>a741b68921ddb646</code></p>
   <p><strong>History mode:</strong> AncestryPath</p>
