@@ -27,7 +27,8 @@ expression: json
       "flake_policy": {
         "retries": 0,
         "stability_threshold": 1.0
-      }
+      },
+      "monotonicity": "off"
     }
   },
   "sequence": {
@@ -107,7 +108,8 @@ expression: json
       "confidence": {
         "score": 95,
         "label": "high"
-      }
+      },
+      "basis": "adjacent_observed"
     }
   },
   "changed_paths": [

@@ -26,6 +26,11 @@
 - Teach the scenario scanner C and raw C string literals, same-line `#[test] fn` and `pub`/`pub(...) fn` declarations, and identifier-prefix guards for prefixed literals; drop the redundant `proptest!` body scan whose only unique matches were false positives on helpers.
 - Add an operational qualification suite (`faultline-qual`) with deterministic queue fixtures (`QueueFixtureBuilder`): 20-commit single-regression bisections assert exact attribution, probe budgets, and timing.
 
+### Added
+
+- Budgeted monotonicity verification (`--verify-monotonicity`): after the adjacent boundary, probe the tail for a later repair and report a non-monotonic window when one exists. Off by default so the cheap search stays cheap.
+- `BoundaryBasis` on `FirstBad` states what the claim rests on (adjacent only, sampled tail, or exhaustive) and is rendered in HTML/Markdown and emitted in `analysis.json`.
+
 ### Changed
 
 - Rename the public CLI package and executable to `faultline-rs`; align clap help, diagnostic prefixes and current installation guidance while preserving all thirteen supporting library package names.

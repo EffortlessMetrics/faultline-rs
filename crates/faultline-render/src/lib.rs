@@ -1,5 +1,5 @@
 use faultline_types::{
-    AnalysisReport, LocalizationOutcome, RedactionPolicy, Result, redact_report,
+    AnalysisReport, BoundaryBasis, LocalizationOutcome, RedactionPolicy, Result, redact_report,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -124,12 +124,15 @@ impl ReportRenderer {
                 last_good,
                 first_bad,
                 confidence,
+                basis,
+                ..
             } => format!(
-                "<p><strong>Exact boundary:</strong> {} → {} (confidence: {} / {})</p>",
+                "<p><strong>Exact boundary:</strong> {} → {} (confidence: {} / {}; basis: {})</p>",
                 escape_html(&last_good.0),
                 escape_html(&first_bad.0),
                 confidence.score,
                 escape_html(&confidence.label),
+                escape_html(&basis.to_string()),
             ),
             LocalizationOutcome::SuspectWindow {
                 lower_bound_exclusive,
@@ -394,10 +397,12 @@ pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> Str
             last_good,
             first_bad,
             confidence,
+            basis,
+            ..
         } => {
             md.push_str(&format!(
-                "**FirstBad** — `{}` → `{}` (confidence: {}/{})\n\n",
-                last_good, first_bad, confidence.score, confidence.label
+                "**FirstBad** - `{}` → `{}` (confidence: {}/{}; basis: {})\n\n",
+                last_good, first_bad, confidence.score, confidence.label, basis
             ));
         }
         LocalizationOutcome::SuspectWindow {
@@ -591,6 +596,7 @@ mod tests {
                 last_good: CommitId("aaa111".into()),
                 first_bad: CommitId("bbb222".into()),
                 confidence: Confidence::high(),
+                basis: BoundaryBasis::AdjacentObserved,
             },
             changed_paths: vec![PathChange {
                 status: ChangeStatus::Modified,
@@ -1270,6 +1276,7 @@ mod tests {
                 policy: SearchPolicy {
                     max_probes: 10,
                     flake_policy: FlakePolicy::default(),
+                    monotonicity: Default::default(),
                 },
             },
             sequence: RevisionSequence {
@@ -1346,6 +1353,7 @@ mod tests {
                 last_good: CommitId("bbb222".into()),
                 first_bad: CommitId("ccc333".into()),
                 confidence: Confidence::high(),
+                basis: BoundaryBasis::AdjacentObserved,
             },
             changed_paths: vec![
                 PathChange {
@@ -1667,6 +1675,7 @@ mod tests {
         (1usize..128).prop_map(|max_probes| SearchPolicy {
             max_probes,
             flake_policy: FlakePolicy::default(),
+            monotonicity: Default::default(),
         })
     }
 
@@ -1781,6 +1790,7 @@ mod tests {
                         last_good,
                         first_bad,
                         confidence,
+                        basis: BoundaryBasis::AdjacentObserved,
                     }
                 }
             ),
@@ -2259,6 +2269,7 @@ mod tests {
                             last_good,
                             first_bad,
                             confidence,
+                            basis: Default::default(),
                         }
                     }
                 ),

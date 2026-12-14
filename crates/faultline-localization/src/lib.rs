@@ -1,7 +1,7 @@
 use faultline_codes::{AmbiguityReason, ObservationClass};
 use faultline_types::{
-    CommitId, Confidence, FaultlineError, LocalizationOutcome, ProbeObservation, Result,
-    RevisionSequence, SearchPolicy,
+    BoundaryBasis, CommitId, Confidence, FaultlineError, LocalizationOutcome, ProbeObservation,
+    Result, RevisionSequence, SearchPolicy,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -208,6 +208,7 @@ impl LocalizationSession {
                 last_good: lower_commit,
                 first_bad: upper_commit,
                 confidence,
+                basis: BoundaryBasis::AdjacentObserved,
             }
         } else {
             // Window has not converged to a clean adjacent pass-fail pair
@@ -234,6 +235,37 @@ impl LocalizationSession {
 
     fn index_of(&self, commit: &CommitId) -> Option<usize> {
         self.index_by_commit.get(commit).copied()
+    }
+
+    /// Whether every revision in the sequence has an observation.
+    pub fn all_observed(&self) -> bool {
+        self.observations.len() == self.sequence.len()
+    }
+
+    /// Whether observed evidence violates monotonicity: a failure below a
+    /// passing commit. Only observed commits count; an unexamined tail is not
+    /// evidence.
+    pub fn has_non_monotonic_evidence(&self) -> bool {
+        self.boundaries_and_reasons().2
+    }
+
+    /// After convergence, pick an unobserved commit after the failing
+    /// boundary so the caller can look for a later repair. Returns `None`
+    /// when the boundaries are not yet adjacent or the tail has been fully
+    /// observed. Each call halves the remaining unobserved span, so a bounded
+    /// number of calls samples the whole tail.
+    pub fn next_tail_probe(&self) -> Option<CommitId> {
+        let (lower, upper) = self.boundary_indices();
+        let (lower, upper) = (lower?, upper?);
+        if upper > lower + 1 {
+            // Still narrowing the primary boundary.
+            return None;
+        }
+        let candidates: Vec<usize> = ((upper + 1)..self.sequence.len())
+            .filter(|idx| !self.observations.contains_key(idx))
+            .collect();
+        let midpoint = *candidates.get(candidates.len() / 2)?;
+        self.sequence.revisions.get(midpoint).cloned()
     }
 
     /// Check if any observation has an unstable flake signal.
@@ -334,6 +366,48 @@ mod tests {
         RevisionSequence {
             revisions: labels.iter().map(|l| CommitId(l.to_string())).collect(),
         }
+    }
+
+    #[test]
+    fn next_tail_probe_samples_after_boundary() -> TestResult {
+        let seq = make_seq(&["a", "b", "c", "d", "e", "f"]);
+        let mut session = LocalizationSession::new(seq, SearchPolicy::default())?;
+        session.record(obs("a", ObservationClass::Pass))?;
+        session.record(obs("b", ObservationClass::Fail))?;
+
+        let tail = session.next_tail_probe();
+        assert!(
+            matches!(
+                tail.as_ref().map(|commit| commit.0.as_str()),
+                Some("c" | "d" | "e" | "f")
+            ),
+            "tail probe must target an unobserved commit after the boundary, got: {tail:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn next_tail_probe_stops_when_tail_observed() -> TestResult {
+        let seq = make_seq(&["a", "b", "c"]);
+        let mut session = LocalizationSession::new(seq, SearchPolicy::default())?;
+        session.record(obs("a", ObservationClass::Pass))?;
+        session.record(obs("b", ObservationClass::Fail))?;
+        session.record(obs("c", ObservationClass::Fail))?;
+        assert!(session.next_tail_probe().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn non_monotonic_evidence_requires_an_observed_fail_below_a_pass() -> TestResult {
+        let seq = make_seq(&["a", "b", "c"]);
+        let mut session = LocalizationSession::new(seq, SearchPolicy::default())?;
+        session.record(obs("a", ObservationClass::Pass))?;
+        session.record(obs("b", ObservationClass::Fail))?;
+        assert!(!session.has_non_monotonic_evidence());
+
+        session.record(obs("c", ObservationClass::Pass))?;
+        assert!(session.has_non_monotonic_evidence());
+        Ok(())
     }
 
     // --- new ---
@@ -536,6 +610,7 @@ mod tests {
                 first_bad,
                 last_good,
                 confidence,
+                ..
             } => {
                 assert_eq!(first_bad.0, "b");
                 assert_eq!(last_good.0, "a");
@@ -668,6 +743,7 @@ mod tests {
                 last_good,
                 first_bad,
                 confidence,
+                ..
             } => {
                 assert_eq!(last_good.0, "b");
                 assert_eq!(first_bad.0, "c");
@@ -775,6 +851,7 @@ mod tests {
                 last_good,
                 first_bad,
                 confidence,
+                ..
             } => {
                 assert_eq!(last_good.0, "a");
                 assert_eq!(first_bad.0, "b");
@@ -827,7 +904,7 @@ mod tests {
                 let outcome = session.outcome();
 
                 match outcome {
-                    LocalizationOutcome::FirstBad { last_good, first_bad, confidence } => {
+                    LocalizationOutcome::FirstBad { last_good, first_bad, confidence, .. } => {
                         prop_assert_eq!(last_good, labels[i].clone());
                         prop_assert_eq!(first_bad, labels[i + 1].clone());
                         prop_assert_eq!(confidence, Confidence::high());
@@ -1377,7 +1454,7 @@ mod tests {
                     .map(|idx| CommitId(format!("commit-{idx}")))
                     .collect();
                 let seq = RevisionSequence { revisions: labels.clone() };
-                let policy = SearchPolicy { max_probes, flake_policy: FlakePolicy::default() };
+                let policy = SearchPolicy { max_probes, flake_policy: FlakePolicy::default(), monotonicity: Default::default() };
                 let mut session = LocalizationSession::new(seq, policy)?;
 
                 // Record exactly max_probes observations that do NOT converge.

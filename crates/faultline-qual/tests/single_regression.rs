@@ -70,6 +70,7 @@ fn assert_single_regression(shell: ShellKind, failing_from: usize) {
             last_good,
             first_bad,
             confidence,
+            ..
         } => {
             assert_eq!(
                 first_bad, &expected_first_bad,

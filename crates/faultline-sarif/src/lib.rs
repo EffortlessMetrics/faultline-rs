@@ -227,6 +227,7 @@ mod tests {
             last_good: CommitId("abc123".into()),
             first_bad: CommitId("def456".into()),
             confidence: Confidence::high(),
+            basis: Default::default(),
         });
         let json = to_sarif(&report, &RedactionPolicy::none())?;
         let v: serde_json::Value = serde_json::from_str(&json)?;

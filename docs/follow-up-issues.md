@@ -100,17 +100,27 @@ retirement during integration. Remaining action: verify issue #43 (burn down
 keep any new panic-family findings receipt-free by fixing them fallibly at
 introduction time.
 
-## 8. Repaired regressions are misattributed (#103)
+## 8. Repaired regressions: evidence basis and budgeted verification
 
 `LocalizationSession::next_probe` stops at the first adjacent pass/fail
-pair, so a regression repaired later in the queue is never observed. The
-engine reports a high-confidence `FirstBad` for a failure that does not
-persist, and a merge-queue controller reverting that change still sees the
-queue fail. Non-monotonic detection already exists; the search strategy
-never looks at the tail. Tracked as #103 with the retained qualification
-fixture `interior_repair_is_misattributed_by_adjacent_search`. Fix needs an
-explicit evidence basis on the outcome plus a budgeted, opt-in
-monotonicity-verification stage; the default cheap path must stay cheap.
+pair, so a regression repaired later in the queue is never observed by the
+default search. Two changes address the honesty gap (#103):
+
+- `FirstBad` now carries `BoundaryBasis` (`adjacent_observed`,
+  `tail_sampled { probed }`, or `exhaustive`), rendered in HTML/Markdown
+  and emitted in `analysis.json`; the schema change is additive and
+  serde-defaulted.
+- `SearchPolicy.monotonicity` (`off` by default, `sample(n)`,
+  `exhaustive`) drives a bounded tail search; `--verify-monotonicity`
+  selects `sample(8)`. Finding a pass flips the result to `SuspectWindow`
+  with `NonMonotonicEvidence` at low confidence.
+
+Residual: default runs still stop at the observed boundary (now stated
+explicitly), `sample(n)` can miss a repair outside its half-way points,
+and only `exhaustive` rules one out within `max_probes`. Whether queue
+controllers should default verification on is a cost/product decision.
+Multiple independent faults and interaction testing remain separate
+problems.
 
 ## Next campaign: operational qualification
 

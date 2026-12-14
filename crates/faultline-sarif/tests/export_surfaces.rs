@@ -68,6 +68,7 @@ fn report_with_suspect_surface() -> AnalysisReport {
             last_good: CommitId("good111".into()),
             first_bad: CommitId("bad222".into()),
             confidence: Confidence::high(),
+            basis: Default::default(),
         },
         changed_paths: vec![
             PathChange {

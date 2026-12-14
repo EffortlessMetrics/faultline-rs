@@ -48,6 +48,9 @@ Options:
       --max-probes <MAX_PROBES>
           [default: 64]
 
+      --verify-monotonicity
+          Probe the tail after the first failing boundary, looking for a regression repaired later in the queue (budgeted: at most 8 extra probes). Off by default so a plain boundary search stays cheap
+
       --resume
           Explicit resume from cached observations (default behavior)
 
