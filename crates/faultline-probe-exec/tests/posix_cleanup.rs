@@ -109,14 +109,20 @@ fn timeout_and_cancellation_reap_owned_nested_probes() -> Result<(), Box<dyn std
             ));
         } else {
             let observation = result?;
-            assert!(observation.timed_out);
-            assert_eq!(observation.class, ObservationClass::Indeterminate);
             assert_eq!(observation.stdout, "stdout marker");
             assert_eq!(observation.stderr, "stderr marker");
             if leader_exits {
+                // The leader's verdict is known as soon as it exits: a
+                // prompt success, not a timeout for detached detritus.
+                // Stragglers are terminated at the grace deadline so none
+                // survive the probe.
+                assert!(!observation.timed_out);
+                assert_eq!(observation.class, ObservationClass::Pass);
                 assert_eq!(observation.exit_code, Some(0));
                 assert_eq!(observation.signal_number, None);
             } else {
+                assert!(observation.timed_out);
+                assert_eq!(observation.class, ObservationClass::Indeterminate);
                 assert_eq!(observation.exit_code, None);
                 assert_eq!(observation.signal_number, Some(libc::SIGKILL));
             }

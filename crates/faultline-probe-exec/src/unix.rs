@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
+/// How long output is drained after the group leader exits while a
+/// surviving grandchild still holds the pipes. The leader's verdict is
+/// already known at that point; the alternative — holding the full probe
+/// timeout for detached detritus — burns campaign time and reports a
+/// Timeout for a probe whose predicate actually completed.
+const POST_EXIT_GRACE: Duration = Duration::from_secs(1);
 
 struct Pipe<R> {
     reader: R,
@@ -139,24 +145,53 @@ fn observe(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<Outcome> {
+    // Once the leader exits its verdict is known. A surviving grandchild
+    // must not hold the full timeout hostage (and must not turn a
+    // completed predicate into a timeout): drain briefly, terminate
+    // stragglers, and report the leader's status. This mirrors the
+    // foreground capture's post-exit grace on other platforms.
+    let mut leader: Option<(ExitStatus, Instant)> = None;
     loop {
         let progress = pipes.drain_chunk()?;
-        // Keep the group leader unreaped while the pipes are open. Even if it exits,
-        // its PID continues to identify this group until we signal it or finish.
-        if pipes.finished()
+        if leader.is_none()
             && let Some(status) = child.try_wait()?
         {
-            return Ok(Outcome::Exited(status));
+            leader = Some((status, Instant::now() + POST_EXIT_GRACE));
+        }
+        let grace_done = match &leader {
+            Some((_, deadline)) => pipes.finished() || Instant::now() >= *deadline,
+            None => false,
+        };
+        if grace_done {
+            if let Some((status, _)) = leader.take() {
+                if !pipes.finished() {
+                    // Stragglers hold the pipes, so the group is alive and
+                    // its pgid still names this probe's tree: terminate it
+                    // so no descendant outlives the probe. The leader was
+                    // already reaped to learn its verdict, so this relies
+                    // on the holders keeping the pgid alive across the
+                    // reap-then-kill step; a same-session pgid collision
+                    // in that window is a theoretical residual (a lost
+                    // race just leaves pipes to reach EOF on their own).
+                    let _ = kill_group(child);
+                }
+                return Ok(Outcome::Exited(status));
+            }
         }
         if cancelled() {
             return Ok(Outcome::Cancelled);
         }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Ok(Outcome::TimedOut);
-        }
-        if !progress {
-            pipes.wait_for_output(remaining)?;
+        if leader.is_none() {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Ok(Outcome::TimedOut);
+            }
+            if !progress {
+                pipes.wait_for_output(remaining)?;
+            }
+        } else if !progress {
+            // In grace: poll briefly so a writing survivor's tail is captured.
+            pipes.wait_for_output(POLL_INTERVAL)?;
         }
     }
 }

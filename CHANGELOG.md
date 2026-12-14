@@ -9,6 +9,8 @@
 - Bound probe output capture, return promptly when a grandchild holds probe pipes open, kill the probe process group on Unix timeout, and close probe stdin.
 - Reject zero or excessive `--timeout-seconds`, `--max-probes`, and `--retries` values at the CLI and in `FaultlineApp`.
 - Stop reproduction scripts from injecting lines through newlines in invalid env keys.
+- Strip the Windows verbatim (`\\?\`) prefix from canonicalized repository roots so `git worktree` operations work on Windows checkouts.
+- Return the group leader's verdict promptly on Linux when detached descendants hold probe pipes open (bounded post-exit grace, stragglers terminated) instead of burning the full probe timeout and reporting a timeout for a completed predicate.
 - Map invalid-input and clap parse errors to exit code 4 as documented, keeping execution failures at 2.
 - Make the scenario atlas ignore test-shaped text inside string literals, remove phantom index entries, and catalogue the real tests.
 - Add `faultline-loader` to the crate map, correct stale crate dependencies, and run extended CI on `faultline-rs-v*` tags.

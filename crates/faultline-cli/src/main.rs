@@ -289,9 +289,7 @@ fn validate_run_mode(
     Ok(())
 }
 
-fn parse_env_vars(
-    envs: &[String],
-) -> std::result::Result<Vec<(String, String)>, FaultlineError> {
+fn parse_env_vars(envs: &[String]) -> std::result::Result<Vec<(String, String)>, FaultlineError> {
     let mut pairs = Vec::with_capacity(envs.len());
     for entry in envs {
         let (key, value) = entry.split_once('=').ok_or_else(|| {

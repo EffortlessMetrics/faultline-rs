@@ -100,6 +100,34 @@ impl GitAdapter {
         Ok(())
     }
 
+    /// Strip a Windows verbatim (`\\?\` or `\\?\UNC\`) prefix, returning the
+    /// plain path. `std::canonicalize` produces verbatim paths, which Rust
+    /// accepts but git-for-Windows rejects as arguments (EINVAL on creation).
+    /// Operates on the raw wide-character units so non-UTF-8 paths survive
+    /// unchanged when they carry no verbatim prefix.
+    #[cfg(windows)]
+    fn strip_verbatim_prefix(path: &std::path::Path) -> PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        const VERBATIM: &[u16] = &[0x5C, 0x5C, 0x3F, 0x5C]; // `\\?\`
+        const UNC: &[u16] = &[0x5C, 0x5C, 0x3F, 0x5C, 0x55, 0x4E, 0x43, 0x5C]; // `\\?\UNC\`
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if let Some(rest) = wide.strip_prefix(UNC) {
+            // `\\?\UNC\server\share` -> `\\server\share`.
+            let mut plain = vec![0x5C, 0x5C];
+            plain.extend_from_slice(rest);
+            return PathBuf::from(OsString::from_wide(&plain));
+        }
+        if let Some(rest) = wide.strip_prefix(VERBATIM) {
+            return PathBuf::from(OsString::from_wide(rest));
+        }
+        path.to_path_buf()
+    }
+
+    #[cfg(not(windows))]
+    fn strip_verbatim_prefix(path: &std::path::Path) -> PathBuf {
+        path.to_path_buf()
+    }
+
     fn repository_root(path: &std::path::Path) -> Result<PathBuf> {
         let output = Command::new("git")
             .args(["rev-parse", "--is-inside-work-tree", "--show-cdup"])
@@ -122,7 +150,15 @@ impl GitAdapter {
         let ascent = lines.next().ok_or_else(|| {
             FaultlineError::Git("git did not return the path to the worktree root".into())
         })?;
-        Ok(path.join(ascent).canonicalize()?)
+        // `canonicalize` resolves the `../` ascent against the filesystem,
+        // but on Windows it returns a verbatim (`\\?\`) path that git itself
+        // rejects (e.g. `git worktree add` fails with EINVAL). Strip the
+        // prefix so every consumer — git arguments included — sees a path
+        // the whole toolchain accepts. The join itself stays in OS-native
+        // form, so non-UTF-8 repository names keep working.
+        Ok(Self::strip_verbatim_prefix(
+            &path.join(ascent).canonicalize()?,
+        ))
     }
 
     fn git_output(&self, args: Vec<OsString>) -> Result<String> {
@@ -797,7 +833,10 @@ mod tests {
         let tmp = tempfile::Builder::new()
             .prefix("git root ")
             .tempdir_in(&cwd)?;
-        let root = tmp.path().canonicalize()?;
+        // The adapter strips the Windows verbatim (`\\?\`) prefix that
+        // `canonicalize` produces, because git rejects it; expect the same
+        // normalized root here so the comparison is meaningful on Windows.
+        let root = GitAdapter::strip_verbatim_prefix(&tmp.path().canonicalize()?);
         let nested = tmp.path().join("one").join("two");
         fs::create_dir_all(&nested)?;
         git_cmd(tmp.path(), &["init"])?;

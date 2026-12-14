@@ -47,12 +47,16 @@ deadline; `duration_ms` includes that cleanup tail. Decide and document
 whether the probe timeout is purely the execution deadline with cleanup
 accounted separately, and whether any caller depends on the distinction.
 
-## 5. Platform lifecycle asymmetry (normal-exit descendants)
+## 5. Platform lifecycle asymmetry (narrowed, verify the remainder)
 
-On Windows, kill-on-close reaps descendants that outlive even a
-normally-exiting probe; on Unix those are left alone (documented at
-`kill_child_tree`). Determine whether normally-exiting probes should leave
-descendants alive on either platform, and converge the contract if not.
+Both platforms now reap stragglers on every path and report the group
+leader's verdict: Windows via kill-on-close, Linux via group termination
+at the post-exit grace deadline (`unix::observe`). The remaining
+asymmetries are ordering/timing details (close-time vs grace-deadline
+reaping, 2 s vs 1 s grace caps) and the macOS/other-Unix fallback, which
+only signals the direct child. Decide whether those differences need
+converging, and qualify the fallback path if macOS becomes a supported
+platform.
 
 ## 6. Tracked generated documentation gets mutated by verification
 
@@ -63,12 +67,15 @@ before that. Fix `docs-check` so verification does not mutate the
 checkout (build the book elsewhere), and schedule a separate book-refresh
 chore if the tracked output is meant to stay in sync.
 
-## 7. Panic-allowlist burn-down (renewal is not remediation)
+## 7. Panic-allowlist burn-down — superseded upstream
 
-`policy/no-panic-allowlist.toml` was renewed through 2027-03-31 with 748
-findings receipted and 0 unallowlisted. Renewal preserves the gate; it does
-not reduce the debt. Keep the existing burn-down work (issue #54) open and
-continue shrinking the receipted count toward elimination.
+Upstream burned the allowlist to zero entries (PR #94 plus the burn-down;
+`check-no-panic-family` now passes with no receipts). The renewal recorded
+in the release-hardening campaign was dropped in favor of the upstream
+retirement during integration. Remaining action: verify issue #43 (burn down
+83 baseline entries) can be closed against the zero-entry allowlist, and
+keep any new panic-family findings receipt-free by fixing them fallibly at
+introduction time.
 
 ## Next campaign: operational qualification
 
