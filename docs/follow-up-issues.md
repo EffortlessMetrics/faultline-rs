@@ -120,7 +120,7 @@ explicitly), `sample(n)` can miss a repair outside its half-way points,
 and only `exhaustive` rules one out within `max_probes`. Whether queue
 controllers should default verification on is a cost/product decision.
 Multiple independent faults and interaction testing remain separate
-problems.
+problems (#106). Merged in #105.
 
 ## Next campaign: operational qualification
 
