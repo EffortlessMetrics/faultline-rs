@@ -62,6 +62,10 @@ These flags are mutually exclusive:
 | `--force` | bool | `false` | Invalidate cached observations and re-probe the sequence |
 | `--fresh` | bool | `false` | Delete the run directory and start a fresh run |
 
+The installed binary honors all three modes: a warm rerun without flags reuses
+cached observations, `--force` clears them and re-probes, and `--fresh` deletes
+the run directory before starting again.
+
 If none of these are specified, faultline resumes from cached observations by default.
 
 ## Queue subcommands

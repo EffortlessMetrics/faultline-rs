@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use faultline_app::FaultlineApp;
+use faultline_app::{FaultlineApp, LocalizeOptions};
 use faultline_codes::{OperatorCode, ProbeKind};
 use faultline_git::GitAdapter;
 use faultline_probe_exec::ExecProbeAdapter;
@@ -581,7 +581,12 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     #[cfg(not(target_os = "linux"))]
     let probe = ExecProbeAdapter;
     let app = FaultlineApp::new(&git, &git, &probe, &store);
-    let result = app.localize(request);
+    let options = LocalizeOptions {
+        force: cli.force,
+        fresh: cli.fresh,
+        no_render: cli.no_render,
+    };
+    let result = app.localize_with_options(request, options);
     #[cfg(target_os = "linux")]
     if let Some(interrupt) = interrupt {
         let interrupted = interrupt.received();
