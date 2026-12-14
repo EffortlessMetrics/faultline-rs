@@ -23,6 +23,11 @@ struct CapturedProbe {
     timed_out: bool,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    /// Whether bytes past the capture cap were discarded. The preview needs
+    /// this because a stream can be dropped to exactly the limit with no
+    /// length-visible difference, yet still need the `[truncated]` marker.
+    stdout_dropped: bool,
+    stderr_dropped: bool,
 }
 
 const DEFAULT_TRUNCATION_LIMIT: usize = 64 * 1024; // 64 KiB
@@ -59,12 +64,24 @@ fn truncate_output(output: &str, limit: usize) -> String {
     truncated
 }
 
+/// Render the bounded preview of one captured stream. `dropped` records
+/// that bytes past the cap were discarded, which is invisible in the
+/// retained bytes when the stream landed exactly on the cap.
+fn preview_output(raw: &[u8], limit: usize, dropped: bool) -> String {
+    let mut preview = truncate_output(&String::from_utf8_lossy(raw), limit);
+    if dropped && !preview.ends_with(TRUNCATION_MARKER) {
+        preview.push_str(TRUNCATION_MARKER);
+    }
+    preview
+}
+
 /// Bounded accumulation of probe output. Bytes past the cap are drained
 /// and discarded, so a predicate that spews output cannot grow this
 /// buffer without limit while it runs.
 struct CappedOutput {
     bytes: Vec<u8>,
     cap: usize,
+    dropped: bool,
 }
 
 impl CappedOutput {
@@ -72,11 +89,15 @@ impl CappedOutput {
         Self {
             bytes: Vec::new(),
             cap,
+            dropped: false,
         }
     }
 
     fn push(&mut self, chunk: &[u8]) {
         let keep = self.cap.saturating_sub(self.bytes.len()).min(chunk.len());
+        if keep < chunk.len() {
+            self.dropped = true;
+        }
         self.bytes.extend_from_slice(&chunk[..keep]);
     }
 }
@@ -113,6 +134,10 @@ where
                             break;
                         }
                     }
+                    // A signal can interrupt a blocking read without
+                    // producing data or EOF; retry instead of failing a
+                    // probe that would otherwise have completed.
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(err) => {
                         let _ = sender.send(Err(err));
                         break;
@@ -239,6 +264,11 @@ mod job {
 
     type Handle = *mut c_void;
 
+    /// Mirrors `JOBOBJECT_BASIC_LIMIT_INFORMATION`. `PriorityClass` and
+    /// `SchedulingClass` are part of the SDK layout: omitting them shortens
+    /// the extended structure (136 instead of 144 bytes on x64), so
+    /// `SetInformationJobObject` rejects the buffer with `ERROR_BAD_LENGTH`
+    /// and containment silently degrades to the `taskkill` fallback.
     #[repr(C)]
     #[derive(Default)]
     struct JobObjectBasicLimitInformation {
@@ -249,6 +279,8 @@ mod job {
         maximum_working_set_size: usize,
         active_process_limit: u32,
         affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
     }
 
     #[repr(C)]
@@ -273,6 +305,29 @@ mod job {
         peak_job_memory_used: usize,
     }
 
+    // Compile-time layout verification against the Windows SDK definitions.
+    // A wrong size or field offset here is exactly the failure that silently
+    // disabled native containment, so it must not compile instead of
+    // degrading at runtime. Only x64 is asserted: that is the architecture
+    // this workspace ships and tests.
+    #[cfg(target_pointer_width = "64")]
+    const _: () = {
+        use std::mem::offset_of;
+        assert!(size_of::<JobObjectBasicLimitInformation>() == 64);
+        assert!(align_of::<JobObjectBasicLimitInformation>() == 8);
+        assert!(offset_of!(JobObjectBasicLimitInformation, limit_flags) == 16);
+        assert!(offset_of!(JobObjectBasicLimitInformation, minimum_working_set_size) == 24);
+        assert!(offset_of!(JobObjectBasicLimitInformation, active_process_limit) == 40);
+        assert!(offset_of!(JobObjectBasicLimitInformation, affinity) == 48);
+        assert!(offset_of!(JobObjectBasicLimitInformation, priority_class) == 56);
+        assert!(offset_of!(JobObjectBasicLimitInformation, scheduling_class) == 60);
+        assert!(size_of::<IoCounters>() == 48);
+        assert!(size_of::<JobObjectExtendedLimitInformation>() == 144);
+        assert!(offset_of!(JobObjectExtendedLimitInformation, io_info) == 64);
+        assert!(offset_of!(JobObjectExtendedLimitInformation, process_memory_limit) == 112);
+        assert!(offset_of!(JobObjectExtendedLimitInformation, peak_job_memory_used) == 136);
+    };
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
@@ -291,6 +346,38 @@ mod job {
         handle: Handle,
     }
 
+    // Test-only observability: the regression this guards against was a
+    // silently failing setup that still made every timeout test pass via
+    // the `taskkill` fallback. Recording the outcome per call lets a test
+    // assert native containment was actually established.
+    #[cfg(test)]
+    thread_local! {
+        static LAST_ASSIGNMENT: std::cell::Cell<Option<bool>> =
+            const { std::cell::Cell::new(None) };
+        static FAIL_NEXT_ASSIGNMENT: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// Force the next job assignment attempted on this thread to fail,
+    /// exercising the `taskkill` fallback independently of native
+    /// containment.
+    #[cfg(test)]
+    pub(super) fn force_next_assignment_failure() {
+        FAIL_NEXT_ASSIGNMENT.with(|flag| flag.set(true));
+    }
+
+    /// Whether the last assignment attempted on this thread established the
+    /// job. `None` means assignment was never attempted.
+    #[cfg(test)]
+    pub(super) fn last_assignment_succeeded() -> Option<bool> {
+        LAST_ASSIGNMENT.with(std::cell::Cell::get)
+    }
+
+    #[cfg(test)]
+    fn record_assignment(outcome: bool) {
+        LAST_ASSIGNMENT.with(|cell| cell.set(Some(outcome)));
+    }
+
     impl JobGuard {
         /// Create a kill-on-close job and assign the freshly spawned child.
         /// Returns `None` when any step fails; the caller falls back to the
@@ -299,6 +386,13 @@ mod job {
         /// wait.
         pub(super) fn assign(child: &std::process::Child) -> Option<Self> {
             use std::os::windows::io::AsRawHandle;
+            #[cfg(test)]
+            {
+                record_assignment(false);
+                if FAIL_NEXT_ASSIGNMENT.with(|flag| flag.replace(false)) {
+                    return None;
+                }
+            }
             // SAFETY: null attributes and name request a default unnamed job;
             // a null return signals failure and is checked below.
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -334,6 +428,8 @@ mod job {
             if ok == 0 {
                 return None;
             }
+            #[cfg(test)]
+            record_assignment(true);
             Some(guard)
         }
 
@@ -361,13 +457,18 @@ mod job {
 /// deadline in alternating quanta. A grandchild spewing (or silently
 /// holding) stdout cannot consume the whole grace period and starve
 /// already-queued stderr chunks.
+///
+/// Returns whether each stream reached EOF. A stream that is still held
+/// open at the deadline lost whatever it wrote after the last collected
+/// chunk, so the caller treats "not at EOF" as dropped output rather than
+/// silently presenting a short preview as complete.
 fn drain_remaining(
     stdout_reader: &Receiver<std::io::Result<Vec<u8>>>,
     stderr_reader: &Receiver<std::io::Result<Vec<u8>>>,
     stdout_output: &mut CappedOutput,
     stderr_output: &mut CappedOutput,
     reader_error: &mut Option<String>,
-) {
+) -> (bool, bool) {
     let deadline = Instant::now() + READER_GRACE;
     let mut stdout_done = false;
     let mut stderr_done = false;
@@ -402,6 +503,13 @@ fn drain_remaining(
             );
         }
     }
+    // One last nonblocking sweep of both queues: a chunk can be queued
+    // during the final quantum of the other stream, and hitting the shared
+    // deadline must not discard an already-produced diagnostic. This does
+    // not extend the grace period; it only collects what is already there.
+    drain_available(stdout_reader, "stdout", stdout_output, reader_error);
+    drain_available(stderr_reader, "stderr", stderr_output, reader_error);
+    (stdout_done, stderr_done)
 }
 
 /// Kill the probe and its descendants so timeouts do not leave
@@ -487,6 +595,19 @@ fn run_taskkill_bounded(pid: u32) {
     }
     // Abandon the wedged helper; `Drop` closes our handle to it.
     let _ = taskkill.kill();
+}
+
+/// Hand an unreaped child to a detached waiter so a late exit is reaped
+/// instead of lingering as a zombie in a long-lived caller. The probe's
+/// deadline has already expired, so this never blocks the caller. If the
+/// waiter cannot be started, dropping the child is no worse than the
+/// previous behavior.
+fn reap_in_background(mut child: Child) {
+    let _ = thread::Builder::new()
+        .name("faultline-probe-late-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
 }
 
 /// Wait for `child` until `grace` elapses. Returns the exit status when the
@@ -620,13 +741,24 @@ fn capture_foreground(
 
     // Drain what is left, but only for a bounded grace period: a
     // grandchild that inherited the pipes must not hang the probe.
-    drain_remaining(
+    let (stdout_eof, stderr_eof) = drain_remaining(
         &stdout_reader,
         &stderr_reader,
         &mut stdout_output,
         &mut stderr_output,
         &mut reader_error,
     );
+    // A stream still held open at the deadline may have written content we
+    // never saw; mark it so the preview is not presented as complete.
+    stdout_output.dropped |= !stdout_eof;
+    stderr_output.dropped |= !stderr_eof;
+    // A child that survived the bounded post-kill wait is still owned by
+    // this process. Dropping it would leave a zombie on its eventual exit,
+    // so hand it to a detached waiter while still returning the timeout
+    // observation promptly. This must happen before any early return.
+    if status.is_none() {
+        reap_in_background(child);
+    }
     if let Some(message) = reader_error {
         return Err(FaultlineError::Probe(message));
     }
@@ -635,6 +767,8 @@ fn capture_foreground(
         timed_out,
         stdout: stdout_output.bytes,
         stderr: stderr_output.bytes,
+        stdout_dropped: stdout_output.dropped,
+        stderr_dropped: stderr_output.dropped,
     })
 }
 
@@ -733,6 +867,8 @@ impl ExecProbeAdapter {
             timed_out,
             stdout,
             stderr,
+            stdout_dropped,
+            stderr_dropped,
         } = capture(&mut command, started, timeout)?;
         let exit_code = status.as_ref().and_then(|status| status.code());
 
@@ -746,9 +882,6 @@ impl ExecProbeAdapter {
 
         let class = classify(exit_code, timed_out, signal_number);
 
-        let raw_stdout = String::from_utf8_lossy(&stdout);
-        let raw_stderr = String::from_utf8_lossy(&stderr);
-
         Ok(ProbeObservation {
             commit: checkout.commit.clone(),
             class,
@@ -756,8 +889,8 @@ impl ExecProbeAdapter {
             exit_code,
             timed_out,
             duration_ms: started.elapsed().as_millis() as u64,
-            stdout: truncate_output(&raw_stdout, truncation_limit),
-            stderr: truncate_output(&raw_stderr, truncation_limit),
+            stdout: preview_output(&stdout, truncation_limit, stdout_dropped),
+            stderr: preview_output(&stderr, truncation_limit, stderr_dropped),
             sequence_index: 0,
             signal_number,
             probe_command: format_probe_command(probe),
@@ -1048,6 +1181,22 @@ mod tests {
     }
 
     #[test]
+    fn preview_marks_dropped_output_even_at_exact_cap() {
+        // 65_537 bytes written into a 65_536 cap leaves exactly the cap
+        // retained: the loss is invisible in the bytes, so only the dropped
+        // flag can justify the marker.
+        let retained = vec![b'a'; DEFAULT_TRUNCATION_LIMIT];
+        let marked = preview_output(&retained, DEFAULT_TRUNCATION_LIMIT, true);
+        assert!(
+            marked.ends_with(TRUNCATION_MARKER),
+            "dropped bytes must be marked even when the retained length is exactly the cap"
+        );
+        let unmarked = preview_output(&retained, DEFAULT_TRUNCATION_LIMIT, false);
+        assert_eq!(unmarked, "a".repeat(DEFAULT_TRUNCATION_LIMIT));
+        assert!(!unmarked.ends_with(TRUNCATION_MARKER));
+    }
+
+    #[test]
     fn truncate_output_over_limit_truncated() {
         let input = "a".repeat(DEFAULT_TRUNCATION_LIMIT + 100);
         let result = truncate_output(&input, DEFAULT_TRUNCATION_LIMIT);
@@ -1278,7 +1427,7 @@ mod tests {
         let mut stderr_output = CappedOutput::new(1024);
         let mut reader_error: Option<String> = None;
         let started = Instant::now();
-        drain_remaining(
+        let (stdout_eof, stderr_eof) = drain_remaining(
             &stdout_reader,
             &stderr_reader,
             &mut stdout_output,
@@ -1300,6 +1449,10 @@ mod tests {
             "queued stderr must survive a held-open stdout, got: {:?}",
             stderr_output.bytes
         );
+        // The held-open stream did not reach EOF, so its preview must be
+        // marked incomplete; the closed stream did.
+        assert!(!stdout_eof, "held-open stdout must not report EOF");
+        assert!(stderr_eof, "closed stderr must report EOF");
         drop(stdout_sender);
     }
 
@@ -1570,6 +1723,11 @@ mod tests {
                 Ok(output) => output,
                 Err(_) => return true,
             };
+            // A failed lookup says nothing about the descendant: treat it as
+            // still running so the test cannot pass on a broken tasklist.
+            if !output.status.success() {
+                return true;
+            }
             // Compare the PID column exactly: a substring match could catch
             // an unrelated process whose PID merely contains ours.
             let needle = pid.to_string();
@@ -1601,11 +1759,11 @@ mod tests {
             path: tmp_dir.path().to_path_buf(),
         };
         // The probe spawns a detached 60s sleeper, records its PID, then
-        // spews until the 5s timeout. Job termination must kill the
+        // spews until the timeout. Job termination must kill the
         // grandchild: it is still in the job when the timeout fires, so no
-        // PID-recycling race applies to the reaping itself. The 5s budget
-        // leaves headroom for slow PowerShell cold starts to record the PID
-        // before the timeout fires.
+        // PID-recycling race applies to the reaping itself. The 15s budget
+        // covers slow PowerShell cold starts (including under parallel test
+        // load) while still firing well before the 60s sleeper.
         let probe = ProbeSpec::Shell {
             kind: ProbeKind::Custom,
             shell: ShellKind::PowerShell,
@@ -1614,7 +1772,7 @@ mod tests {
                 "FAULTLINE_DESCENDANT_PID".to_string(),
                 pid_file_value,
             )],
-            timeout_seconds: 5,
+            timeout_seconds: 15,
         };
 
         let started = Instant::now();
@@ -1651,5 +1809,158 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(250));
         }
+    }
+
+    /// Native containment must actually be established. The previous
+    /// regression here was invisible to timeout tests: a rejected job
+    /// buffer silently fell back to `taskkill`, so every behavioral test
+    /// still passed while the job handle was never used.
+    #[cfg(windows)]
+    #[test]
+    fn probe_establishes_native_job_containment() {
+        let tmp_dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                assert!(false, "tempdir must be created, got: {err:?}");
+                return;
+            }
+        };
+        let checkout = CheckedOutRevision {
+            commit: CommitId("abc996".to_string()),
+            path: tmp_dir.path().to_path_buf(),
+        };
+        let probe = ProbeSpec::Shell {
+            kind: ProbeKind::Custom,
+            shell: ShellKind::PowerShell,
+            script: "exit 0".to_string(),
+            env: vec![],
+            timeout_seconds: 30,
+        };
+
+        let Some(obs) = run_probe(&checkout, &probe) else {
+            return;
+        };
+        assert_eq!(obs.class, ObservationClass::Pass);
+        assert_eq!(
+            job::last_assignment_succeeded(),
+            Some(true),
+            "probe must be assigned to a native Job Object, not silently downgraded to taskkill"
+        );
+    }
+
+    /// Native containment outlives the probe: a descendant spawned during
+    /// the probe must not keep running (or mutating the checkout) after the
+    /// probe reports its verdict and the job handle closes.
+    #[cfg(windows)]
+    #[test]
+    fn probe_job_contains_descendant_after_normal_exit() {
+        let tmp_dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                assert!(false, "tempdir must be created, got: {err:?}");
+                return;
+            }
+        };
+        let beat = tmp_dir.path().join("beat.txt");
+        let beat_value = match beat.to_str() {
+            Some(value) => value.to_string(),
+            None => {
+                assert!(false, "beat path must be UTF-8");
+                return;
+            }
+        };
+        let checkout = CheckedOutRevision {
+            commit: CommitId("abc995".to_string()),
+            path: tmp_dir.path().to_path_buf(),
+        };
+        // The descendant is spawned after job assignment, so it belongs to
+        // the job. It writes outside the inherited pipes, which is the case
+        // pipe EOF cannot detect: the leader exits, both streams close, and
+        // only the job handle can stop the worker.
+        let probe = ProbeSpec::Shell {
+            kind: ProbeKind::Custom,
+            shell: ShellKind::PowerShell,
+            script: "Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','while ($true) { Add-Content -LiteralPath $env:FAULTLINE_BEAT -Value beat; Start-Sleep -Milliseconds 50 }' -WindowStyle Hidden | Out-Null; for ($i = 0; $i -lt 200 -and -not (Test-Path $env:FAULTLINE_BEAT); $i++) { Start-Sleep -Milliseconds 10 }; exit 0".to_string(),
+            env: vec![("FAULTLINE_BEAT".to_string(), beat_value)],
+            timeout_seconds: 30,
+        };
+
+        let Some(obs) = run_probe(&checkout, &probe) else {
+            return;
+        };
+        assert!(!obs.timed_out);
+        assert_eq!(job::last_assignment_succeeded(), Some(true));
+
+        // Let any in-flight write land, then require the file to stop
+        // growing. A surviving descendant appends every 50ms, so a 600ms
+        // window is decisive.
+        thread::sleep(Duration::from_millis(400));
+        let settled = std::fs::metadata(&beat).map(|meta| meta.len()).unwrap_or(0);
+        thread::sleep(Duration::from_millis(600));
+        let later = std::fs::metadata(&beat).map(|meta| meta.len()).unwrap_or(0);
+        assert!(
+            settled > 0,
+            "the descendant must have written before the probe returned; otherwise this test is vacuous"
+        );
+        assert_eq!(
+            settled, later,
+            "descendant kept writing after the probe returned: native job containment failed"
+        );
+    }
+
+    /// The `taskkill` fallback is a weaker guarantee, and the test
+    /// exercises it explicitly: it contains a *timed-out* probe's
+    /// descendant tree, but it cannot reach detached descendants of a
+    /// normally-exiting probe (the child is reaped before any tree walk
+    /// could safely target it).
+    #[cfg(windows)]
+    #[test]
+    fn probe_taskkill_fallback_contains_timeout_tree() {
+        let tmp_dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                assert!(false, "tempdir must be created, got: {err:?}");
+                return;
+            }
+        };
+        let beat = tmp_dir.path().join("beat.txt");
+        let beat_value = match beat.to_str() {
+            Some(value) => value.to_string(),
+            None => {
+                assert!(false, "beat path must be UTF-8");
+                return;
+            }
+        };
+        let checkout = CheckedOutRevision {
+            commit: CommitId("abc994".to_string()),
+            path: tmp_dir.path().to_path_buf(),
+        };
+        let probe = ProbeSpec::Shell {
+            kind: ProbeKind::Custom,
+            shell: ShellKind::PowerShell,
+            script: "Start-Process powershell -ArgumentList '-NoProfile','-NonInteractive','-Command','while ($true) { Add-Content -LiteralPath $env:FAULTLINE_BEAT -Value beat; Start-Sleep -Milliseconds 50 }' -WindowStyle Hidden | Out-Null; while ($true) { [Console]::Out.Write('AAAAAAAAAAAAAAAA') }".to_string(),
+            env: vec![("FAULTLINE_BEAT".to_string(), beat_value)],
+            timeout_seconds: 10,
+        };
+
+        job::force_next_assignment_failure();
+        let Some(obs) = run_probe(&checkout, &probe) else {
+            return;
+        };
+        assert_eq!(job::last_assignment_succeeded(), Some(false));
+        assert!(obs.timed_out, "spewing probe must time out");
+
+        thread::sleep(Duration::from_millis(400));
+        let settled = std::fs::metadata(&beat).map(|meta| meta.len()).unwrap_or(0);
+        thread::sleep(Duration::from_millis(600));
+        let later = std::fs::metadata(&beat).map(|meta| meta.len()).unwrap_or(0);
+        assert!(
+            settled > 0,
+            "the descendant must have written before the probe timed out; otherwise this test is vacuous"
+        );
+        assert_eq!(
+            settled, later,
+            "taskkill fallback failed to contain the timed-out probe's descendant tree"
+        );
     }
 }

@@ -16,6 +16,10 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 /// timeout for detached detritus — burns campaign time and reports a
 /// Timeout for a probe whose predicate actually completed.
 const POST_EXIT_GRACE: Duration = Duration::from_secs(1);
+/// How long to keep draining after the owned group has been signalled.
+/// Descendants die on SIGKILL, so the pipes close promptly; the bound only
+/// protects against an out-of-group process that still holds a descriptor.
+const POST_SIGNAL_DRAIN: Duration = Duration::from_secs(1);
 
 struct Pipe<R> {
     reader: R,
@@ -138,6 +142,66 @@ enum Outcome {
     Cancelled,
 }
 
+/// Observe whether the group leader has terminated without reaping it.
+///
+/// `WNOWAIT` is the load-bearing flag: the leader stays a zombie, so its PID
+/// — and therefore the process-group id this probe owns — cannot be recycled
+/// while a later `kill(-pid)` still has to target it. `Child::try_wait()`
+/// would reap, silently reintroducing the PID-reuse race that lets a group
+/// signal reach an unrelated group.
+fn leader_terminated(pid: u32) -> io::Result<bool> {
+    let pid = libc::pid_t::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 1)
+        .ok_or_else(|| io::Error::other("invalid probe group leader PID"))?;
+    // SAFETY: `siginfo_t` is plain old data; zeroing is a valid initial
+    // state, and `waitid` writes only through the provided pointer.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `P_PID` with this live child PID, `WEXITED`, `WNOHANG` and
+    // `WNOWAIT` is a valid `waitid` request; `WNOWAIT` leaves the child
+    // unreaped so the caller keeps the PID ownership anchor.
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            // No state change was observed; the next poll retries.
+            return Ok(false);
+        }
+        return Err(err);
+    }
+    // SAFETY: `waitid` returned success, so it initialized the `siginfo_t`;
+    // `si_pid` is an unsafe accessor over that plain-old-data value.
+    let exited = unsafe { info.si_pid() } == pid;
+    Ok(exited)
+}
+
+/// Drain output until both pipes reach EOF or `limit` elapses. Used only
+/// after the group has been signalled: EOF is evidence the drain is
+/// complete, never evidence that the probe's group has exited.
+fn drain_for(pipes: &mut Pipes, limit: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let progress = pipes.drain_chunk()?;
+        if pipes.finished() {
+            return Ok(());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        if !progress {
+            pipes.wait_for_output(remaining.min(POLL_INTERVAL))?;
+        }
+    }
+}
+
 fn observe(
     child: &mut Child,
     pipes: &mut Pipes,
@@ -145,43 +209,44 @@ fn observe(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<Outcome> {
-    // Once the leader exits its verdict is known. A surviving grandchild
-    // must not hold the full timeout hostage (and must not turn a
-    // completed predicate into a timeout): drain briefly, terminate
-    // stragglers, and report the leader's status. This mirrors the
-    // foreground capture's post-exit grace on other platforms.
-    let mut leader: Option<(ExitStatus, Instant)> = None;
+    // Once the leader exits its verdict is known, but the probe's process
+    // group may still own descendants: a worker can close both inherited
+    // streams and keep mutating the checkout. Pipe EOF therefore proves
+    // nothing about group lifetime. After the leader exits we drain briefly
+    // (so a writer that still holds the pipes is captured), then always
+    // SIGKILL the owned group before reporting the verdict. The leader is
+    // deliberately left unreaped until after that signal so its PID can
+    // never be recycled into an unrelated group.
+    let mut leader_exited = false;
+    let mut post_exit_deadline: Option<Instant> = None;
     loop {
         let progress = pipes.drain_chunk()?;
-        if leader.is_none()
-            && let Some(status) = child.try_wait()?
-        {
-            leader = Some((status, Instant::now() + POST_EXIT_GRACE));
+        if !leader_exited && leader_terminated(child.id())? {
+            leader_exited = true;
+            post_exit_deadline = Some(Instant::now() + POST_EXIT_GRACE);
         }
-        let grace_done = match &leader {
-            Some((_, deadline)) => pipes.finished() || Instant::now() >= *deadline,
-            None => false,
-        };
-        if grace_done {
-            if let Some((status, _)) = leader.take() {
-                if !pipes.finished() {
-                    // Stragglers hold the pipes, so the group is alive and
-                    // its pgid still names this probe's tree: terminate it
-                    // so no descendant outlives the probe. The leader was
-                    // already reaped to learn its verdict, so this relies
-                    // on the holders keeping the pgid alive across the
-                    // reap-then-kill step; a same-session pgid collision
-                    // in that window is a theoretical residual (a lost
-                    // race just leaves pipes to reach EOF on their own).
-                    let _ = kill_group(child);
-                }
+        if let Some(deadline) = post_exit_deadline {
+            // Closing the streams early is not a reason to skip the group
+            // kill; it only means there is no buffered tail left to chase.
+            if pipes.finished() || Instant::now() >= deadline {
+                // Best effort: `kill(-pgid)` returns EPERM if *any* member is
+                // unsignallable (a setuid helper, another uid in a shared
+                // namespace), even though the signal still reaches the rest.
+                // The leader's verdict is already known and must not be
+                // discarded because a member outside our privilege boundary
+                // resisted the signal.
+                let _ = kill_group(child);
+                drain_for(pipes, POST_SIGNAL_DRAIN)?;
+                let status = child.wait()?;
                 return Ok(Outcome::Exited(status));
             }
-        }
-        if cancelled() {
-            return Ok(Outcome::Cancelled);
-        }
-        if leader.is_none() {
+            if !progress {
+                pipes.wait_for_output(POLL_INTERVAL)?;
+            }
+        } else {
+            if cancelled() {
+                return Ok(Outcome::Cancelled);
+            }
             let remaining = timeout.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 return Ok(Outcome::TimedOut);
@@ -189,9 +254,6 @@ fn observe(
             if !progress {
                 pipes.wait_for_output(remaining)?;
             }
-        } else if !progress {
-            // In grace: poll briefly so a writing survivor's tail is captured.
-            pipes.wait_for_output(POLL_INTERVAL)?;
         }
     }
 }
@@ -350,6 +412,10 @@ pub(super) fn capture(
         timed_out,
         stdout: pipes.stdout.bytes,
         stderr: pipes.stderr.bytes,
+        // The Unix path accumulates without a cap; `run_with_limit`
+        // truncates the lossy UTF-8 preview later.
+        stdout_dropped: false,
+        stderr_dropped: false,
     })
 }
 
@@ -403,6 +469,7 @@ fn cleanup(
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
 
     fn require_already_reaped(pid: u32) -> io::Result<()> {
         let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
@@ -415,6 +482,57 @@ mod tests {
         Err(io::Error::other(format!(
             "child was not already reaped; waitpid returned {waited}"
         )))
+    }
+
+    /// A descendant that closes both inherited streams must still be
+    /// terminated. Before this, pipe EOF was treated as proof the owned
+    /// group had exited, so a background worker could keep mutating the
+    /// checkout after the probe reported its verdict.
+    #[test]
+    fn descendant_with_closed_pipes_cannot_outlive_probe()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let beat = dir.path().join("beat.txt");
+        // The worker detaches its stdio, so the probe's pipes reach EOF as
+        // soon as the leader exits. Only a group signal can stop it.
+        let script = format!(
+            "sh -c 'while true; do echo beat >> \"{beat}\"; sleep 0.05; done' \
+             >/dev/null 2>&1 & \
+             i=0; while [ ! -s \"{beat}\" ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done; \
+             exit 0",
+            beat = beat.display()
+        );
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let captured = capture(
+            &mut command,
+            Instant::now(),
+            Duration::from_secs(10),
+            || false,
+        )?;
+        assert!(!captured.timed_out, "leader exits immediately");
+        assert!(captured.status.is_some(), "leader must be reaped");
+
+        // Let any in-flight append land, then require the file to stop
+        // growing. A surviving worker appends every 50ms.
+        thread::sleep(Duration::from_millis(300));
+        let settled = std::fs::metadata(&beat).map(|meta| meta.len()).unwrap_or(0);
+        thread::sleep(Duration::from_millis(500));
+        let later = std::fs::metadata(&beat).map(|meta| meta.len()).unwrap_or(0);
+        assert!(
+            settled > 0,
+            "the worker must have written before the probe returned; otherwise this test is vacuous"
+        );
+        assert_eq!(
+            settled, later,
+            "descendant kept writing after the probe returned: pipe EOF was mistaken for group exit"
+        );
+        Ok(())
     }
 
     #[test]
