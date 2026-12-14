@@ -11,7 +11,10 @@ See the session close-out for the full gate table.
 
 ## Disposition (integration round, PR #99)
 
-- Item 1 (spawn race) -> issue #100.
+- Item 1 (spawn race) -> issue #100; reassessed after the job-layout fix:
+  containment now actually engages, so only the spawn-to-assign window
+  remains (closing it needs suspended creation); #100 kept open with that
+  scope.
 - Item 2 (setsid escape) -> comment on #59 (inside its boundary).
 - Item 3 (reader accumulation) -> issue #101.
 - Item 4 (timeout semantics) -> comment on #64 (probe-budget scope).
@@ -62,13 +65,21 @@ accounted separately, and whether any caller depends on the distinction.
 ## 5. Platform lifecycle asymmetry (narrowed, verify the remainder)
 
 Both platforms now reap stragglers on every path and report the group
-leader's verdict: Windows via kill-on-close, Linux via group termination
-at the post-exit grace deadline (`unix::observe`). The remaining
-asymmetries are ordering/timing details (close-time vs grace-deadline
-reaping, 2 s vs 1 s grace caps) and the macOS/other-Unix fallback, which
-only signals the direct child. Decide whether those differences need
-converging, and qualify the fallback path if macOS becomes a supported
-platform.
+leader's verdict. Linux never treats pipe EOF as proof that the owned
+group exited: once the leader is seen to have terminated (observed with
+`waitid(WNOWAIT)` so the PID stays reserved), the group is signalled
+unconditionally and only then is the leader reaped. Windows assigns a
+kill-on-close job with the full SDK layout and proves assignment in a
+test. The remaining asymmetries are ordering/timing details (close-time
+vs post-signal reaping, 2 s vs 1 s drain caps) and the macOS/other-Unix
+fallback, which only signals the direct child. Decide whether those
+differences need converging, and qualify the fallback path if macOS
+becomes a supported platform.
+
+Known residual on Linux: a descendant that escapes the process group via
+`setsid`/`setpgid` cannot be reached by a group signal. Bounding that would
+need cgroup v2 or a PID namespace; document it as an explicit limitation
+rather than implying total containment.
 
 ## 6. Tracked generated documentation gets mutated by verification
 
@@ -88,6 +99,18 @@ retirement during integration. Remaining action: verify issue #43 (burn down
 83 baseline entries) can be closed against the zero-entry allowlist, and
 keep any new panic-family findings receipt-free by fixing them fallibly at
 introduction time.
+
+## 8. Repaired regressions are misattributed (#103)
+
+`LocalizationSession::next_probe` stops at the first adjacent pass/fail
+pair, so a regression repaired later in the queue is never observed. The
+engine reports a high-confidence `FirstBad` for a failure that does not
+persist, and a merge-queue controller reverting that change still sees the
+queue fail. Non-monotonic detection already exists; the search strategy
+never looks at the tail. Tracked as #103 with the retained qualification
+fixture `interior_repair_is_misattributed_by_adjacent_search`. Fix needs an
+explicit evidence basis on the outcome plus a budgeted, opt-in
+monotonicity-verification stage; the default cheap path must stay cheap.
 
 ## Next campaign: operational qualification
 

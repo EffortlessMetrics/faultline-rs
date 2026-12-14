@@ -309,6 +309,7 @@ dependencies = [
  "faultline-codes",
  "faultline-fixtures",
  "faultline-git",
+ "faultline-localization",
  "faultline-ports",
  "faultline-probe-exec",
  "faultline-store",

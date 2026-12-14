@@ -151,6 +151,14 @@ impl GitRepoBuilder {
 pub enum QueueMark {
     Pass,
     Fail,
+    /// The predicate hangs (sleeps long past any sane probe timeout):
+    /// ground truth is an indeterminate, timed-out observation.
+    Timeout,
+    /// The predicate exits 125: ground truth is a skipped observation.
+    Skip,
+    /// The predicate follows the deterministic flaky pattern (see
+    /// [`FLAKY_STATE_ENV`]): ground truth is an unstable observation.
+    Flaky,
 }
 
 impl QueueMark {
@@ -158,6 +166,9 @@ impl QueueMark {
         match self {
             QueueMark::Pass => "pass\n",
             QueueMark::Fail => "fail\n",
+            QueueMark::Timeout => "timeout\n",
+            QueueMark::Skip => "skip\n",
+            QueueMark::Flaky => "flaky\n",
         }
     }
 }
@@ -173,9 +184,10 @@ pub struct QueueFixture {
 
 /// Builds a linear queue where each commit writes a marker file whose
 /// content is determined by that position's mark. The standard predicate
-/// ([`queue_predicate_script`]) exits 0 on `pass` and 1 otherwise (a missing
-/// marker counts as failure, so an untestable checkout never reads as
-/// passing), giving a deterministic oracle for every position.
+/// ([`queue_predicate_script`]) exits 0 on `pass`, 1 on `fail`, hangs on
+/// `timeout`, and exits 125 on `skip` (a missing marker counts as failure,
+/// so an untestable checkout never reads as passing), giving a
+/// deterministic oracle for every position.
 pub struct QueueFixtureBuilder {
     marks: Vec<QueueMark>,
     marker_path: String,
@@ -242,21 +254,53 @@ impl QueueFixtureBuilder {
     }
 }
 
-/// Predicate script implementing the marker oracle: exits 0 when the marker
-/// file contains `pass`, 1 otherwise. Single-quotes the marker path for
-/// both shells; paths containing a single quote are not supported.
+/// Predicate script implementing the marker oracle: exits 0 on `pass`,
+/// 1 on `fail` (missing file counts as failure), hangs past any sane
+/// probe timeout on `timeout`, exits 125 on `skip`, and follows the
+/// deterministic flaky pattern on `flaky` (see [`FLAKY_STATE_ENV`]).
+/// Single-quotes the marker path for sh and PowerShell; paths containing
+/// a single quote are not supported.
 pub fn queue_predicate_script(shell: ShellKind, marker_path: &str) -> String {
+    let flaky_counter = match shell {
+        ShellKind::PosixSh => format!(
+            "state_file=\"${FLAKY_STATE_ENV}\"; \
+             n=$(cat \"$state_file\" 2>/dev/null || echo 0); \
+             n=$((n + 1)); echo \"$n\" > \"$state_file\"; \
+             if [ $((n % 3)) -eq 1 ]; then exit 1; else exit 0; fi"
+        ),
+        ShellKind::Cmd => "exit 0".to_string(),
+        _ => format!(
+            "$state = $env:{FLAKY_STATE_ENV}; $n = 0; \
+             if (Test-Path $state) {{ $n = [int](Get-Content $state -Raw) }}; \
+             $n = $n + 1; Set-Content $state $n -NoNewline; \
+             if ($n % 3 -eq 1) {{ exit 1 }} else {{ exit 0 }}"
+        ),
+    };
     match shell {
-        ShellKind::PosixSh => {
-            format!("test \"$(cat '{marker_path}' 2>/dev/null)\" = pass")
-        }
+        ShellKind::PosixSh => format!(
+            "content=$(cat '{marker_path}' 2>/dev/null); \
+             if [ \"$content\" = flaky ]; then {flaky_counter}; fi; \
+             if [ \"$content\" = timeout ]; then sleep 120; fi; \
+             if [ \"$content\" = skip ]; then exit 125; fi; \
+             test \"$content\" = pass"
+        ),
         ShellKind::Cmd => format!("findstr /R /C:\"^pass$\" \"{marker_path}\" >NUL 2>&1",),
         _ => format!(
             "$content = Get-Content '{marker_path}' -Raw -ErrorAction SilentlyContinue; \
+             if ($content -and $content.Trim() -eq 'flaky') {{ {flaky_counter} }}; \
+             if ($content -and $content.Trim() -eq 'timeout') {{ Start-Sleep -Seconds 120 }}; \
+             if ($content -and $content.Trim() -eq 'skip') {{ exit 125 }}; \
              if ($content -and $content.Trim() -eq 'pass') {{ exit 0 }} else {{ exit 1 }}"
         ),
     }
 }
+
+/// Environment variable naming the flaky-probe counter file, shared by all
+/// retries of one observation (it lives outside every checkout so the
+/// pattern in [`queue_predicate_script`] is deterministic: with
+/// `retries: 2` the three consecutive executions always read
+/// [fail, pass, pass]).
+pub const FLAKY_STATE_ENV: &str = "FAULTLINE_FLAKE_STATE";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -606,10 +650,40 @@ mod tests {
     fn queue_predicate_script_shape() {
         let sh = queue_predicate_script(ShellKind::PosixSh, "queue-marker.txt");
         assert!(sh.contains("pass"), "sh oracle must test for pass: {sh}");
+        assert!(
+            sh.contains("timeout") && sh.contains("125"),
+            "sh oracle must handle timeout and skip marks: {sh}"
+        );
+        assert!(
+            sh.contains(FLAKY_STATE_ENV),
+            "sh oracle must handle the flaky mark via a counter file: {sh}"
+        );
         let ps = queue_predicate_script(ShellKind::PowerShell, "queue-marker.txt");
         assert!(
             ps.contains("exit 0") && ps.contains("exit 1"),
             "powershell oracle must branch on pass: {ps}"
         );
+        assert!(
+            ps.contains("timeout") && ps.contains("125"),
+            "powershell oracle must handle timeout and skip marks: {ps}"
+        );
+        assert!(
+            ps.contains(FLAKY_STATE_ENV),
+            "powershell oracle must handle the flaky mark via a counter file: {ps}"
+        );
+    }
+
+    #[test]
+    fn queue_predicate_timeout_skip_and_flaky_marks() -> Result<(), String> {
+        let fixture = QueueFixtureBuilder::custom(vec![
+            QueueMark::Pass,
+            QueueMark::Timeout,
+            QueueMark::Skip,
+            QueueMark::Flaky,
+        ])
+        .build()?;
+
+        assert_eq!(fixture.first_failing, None);
+        Ok(())
     }
 }

@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Use the full Windows SDK `JOBOBJECT_BASIC_LIMIT_INFORMATION` layout (`PriorityClass`, `SchedulingClass`) with compile-time size/offset assertions, prove native job assignment in a regression test, and exercise the `taskkill` fallback separately instead of letting it mask job-setup failures.
+- Keep Unix probe-group lifetime independent of pipe EOF: observe leader exit with `waitid(WNOWAIT)`, signal the owned group unconditionally, then reap, so a descendant that closes both streams cannot keep mutating the checkout.
+- Keep the truncation marker when a captured stream is dropped at exactly the cap, retry interrupted reads, drain already-queued stderr at the shared drain deadline, hand unreaped probe children to a late reaper, and require a successful `tasklist` lookup before accepting descendant exit.
+- Reserve observation sequence indices before probing and fail with `Domain` on exhaustion instead of wrapping and reordering resume state.
+- Parse `\u{...}` and escaped-apostrophe character literals structurally in the scenario scanner so long escapes or `'\''` cannot hide real tests.
+- Extend the qualification fixtures with timeout, skip, and deterministic flaky marks, add unruly-probe scenarios, and record the repaired-regression misattribution as a tracked limitation (#103) rather than papering over it.
 - Renew the 58 no-panic baseline allowances (faultline-rs maintainers) through 2027-03-31; burn-down remains tracked in [#54](https://github.com/EffortlessMetrics/faultline-rs/issues/54).
 - Update `serde_json` to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
 - Bound probe output capture, return promptly when a grandchild holds probe pipes open, kill the probe process group on Unix timeout, and close probe stdin.
