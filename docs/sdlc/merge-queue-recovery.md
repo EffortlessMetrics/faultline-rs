@@ -2,9 +2,10 @@
 
 The `faultline-queue` crate is the supported controller that turns Faultline's
 diagnostic evidence into queue diagnosis, a proposed recovery plan, and
-verification of a reconstructed queue. It is published in the `0.1.0` public
-package set and exposed through the `faultline-rs` CLI; it is also exercised
-directly against real Git fixture repositories by `faultline-qual`.
+verification of a reconstructed queue. It is included in the prepared `0.1.0`
+public package set (not yet tagged or published) and exposed through the
+`faultline-rs` CLI; it is also exercised directly against real Git fixture
+repositories by `faultline-qual`.
 
 It keeps **diagnostic authority separate from queue mutation authority**: it
 never mutates an external queue, merges a PR, or retags a commit.

@@ -81,6 +81,40 @@ Subsequent releases use the default registry baseline by omitting the flag.
 | `cargo audit` | Known vulnerability | Update the affected dependency |
 | `cargo semver-checks` | Breaking API change | Bump the major/minor version or revert the breaking change |
 
+## Fresh 0.1.0 release plan
+
+The workspace version is prepared as `0.1.0` with a fresh plan at
+[`.github/release-0.1.0.json`](.github/release-0.1.0.json). It has no legacy
+registry anchors and publishes the complete 15-package public set from one
+reviewed source revision in dependency order:
+
+`faultline-codes`, `faultline-types`, `faultline-localization`,
+`faultline-junit`, `faultline-loader`, `faultline-surface`,
+`faultline-ports`, `faultline-app`, `faultline-queue`, `faultline-git`,
+`faultline-probe-exec`, `faultline-store`, `faultline-render`,
+`faultline-sarif`, `faultline-rs`.
+
+`faultline-queue` is published in this set because `faultline-rs` exposes
+`queue diagnose` and `queue verify`; diagnostic authority remains separate from
+queue mutation authority. `faultline-fixtures`, `faultline-qual`, and `xtask`
+remain private (`publish = false`) and are rejected by the release controller
+if they appear in a publish plan or archive inventory.
+
+Release validation in addition to the supply-chain checks:
+
+- `cargo xtask generate-schema` regenerates `analysis-report.schema.json` plus
+  `queue-diagnosis-request.schema.json`, `queue-recovery-report.schema.json`,
+  and `queue-recovery-verification.schema.json`; CI fails on drift.
+- `python3 .github/tests/test_release_workflow.py` validates the 0.1.0 plan's
+  inventory, publish order (queue before CLI), private/public boundaries, and
+  the historical 0.0.1 plan's nine-fresh/five-anchor layout.
+- PR CI runs `cargo xtask release-compat` against crates.io `0.0.1`; `0.1.0` is
+  the pre-1.0 compatibility boundary for the carried API additions.
+- Release Check builds every archive from the qualified source, inspects
+  package files/lock closures, dry-runs publication without credentials, and
+  only the tag path may publish after explicit release authorization. No
+  `faultline-rs-v0.1.0` tag or crates.io publication exists yet.
+
 ## Corrected 0.0.1 naming and partial publication
 
 The public package and executable are both `faultline-rs`. The thirteen
@@ -117,22 +151,29 @@ changing an occupied crate's landing copy requires a new version.
 
 ### Qualification
 
-The release helper is deliberately scoped to this release. It validates exact
-package sets, unique plan entries, versions, checksum formats and dependency
-order. Branch pushes to `main` and `release/**` qualify without publishing:
+The same release helper validates both plans: exact package sets, unique plan
+entries, versions, checksum formats and dependency order. For the fresh `0.1.0`
+plan it builds and dry-runs all 15 public packages from one clean source and
+checks the archive inventory and lock closures without legacy anchors. The
+historical `0.0.1` path preserves its five original registry identities and
+nine remaining packages. Branch pushes to `main` and `release/**` qualify
+without publishing:
 
-1. Run generated-fixture workflow contracts before tool installation or packaging.
-2. Validate clean checked-out source and preserve the original annotated tag.
+1. Run generated-fixture workflow contracts (including the queue adapter
+   tests) before tool installation or packaging.
+2. Validate clean checked-out source and preserve the original annotated tag
+   where the historical 0.0.1 anchor path applies.
 3. Run the existing supply-chain and compatibility checks.
 4. Recoverably quarantine cached `target/package` before Cargo can uplift files
    without truncating stale destinations.
-5. Check the five original registry identities and retain their exact archives.
-6. Build-verify only the nine selected packages against the actual registry for
-   excluded dependencies, then dry-run the same nine-package graph. Both Cargo
-   operations run without publishing credentials.
-7. Inspect all fourteen archives with separate old/new source, README and
-   manifest provenance. Reject incomplete gzip streams, second members, tails,
-   wrong source bytes and differences between canonical and dry-run archives.
+5. For the historical 0.0.1 path, check the five original registry identities
+   and retain their exact archives.
+6. Build-verify the plan's packages against the actual registry for excluded
+   dependencies, then dry-run the same graph. Both Cargo operations run without
+   publishing credentials.
+7. Inspect every archive with separate source, README, manifest and lock
+   provenance. Reject incomplete gzip streams, second members, tails, wrong
+   source bytes and differences between canonical and dry-run archives.
 8. Derive the complete internal lock closure from packaged manifests, including
    root versioned dev and target dependencies, excluding transitive dev-only
    dependencies. Require exact records, edges, versions, registry sources and
