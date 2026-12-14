@@ -20,21 +20,21 @@ topology it covers and its known limits.
 
 | Scenario | Topology | Status | Evidence | Limits / notes |
 |----------|----------|--------|----------|----------------|
-| Single persistent regression, head (1) | 20 commits, linear | locally qualified | `faultline-qual/tests/single_regression.rs::single_regression_at_head` | Exact `FirstBad`, high confidence |
-| Single persistent regression, middle (7) | 20 commits, linear | locally qualified | `single_regression_mid_queue` | — |
-| Single persistent regression, operator example (14) | 20 commits, linear | locally qualified | `single_regression_at_fourteen` | — |
-| Single persistent regression, tail (19) | 20 commits, linear | locally qualified | `single_regression_at_tail` | Transition is the last edge |
-| Unusable declared bad boundary | Repaired queue, head passes | locally qualified | `non_monotonic.rs::repaired_queue_head_passes_is_rejected` | Rejected as `InvalidBoundary`, exit 4 |
+| Single persistent regression, head (1) | 20 commits, linear | integrated | `faultline-qual/tests/single_regression.rs::single_regression_at_head` | Exact `FirstBad`, high confidence |
+| Single persistent regression, middle (7) | 20 commits, linear | integrated | `single_regression_mid_queue` | — |
+| Single persistent regression, operator example (14) | 20 commits, linear | integrated | `single_regression_at_fourteen` | — |
+| Single persistent regression, tail (19) | 20 commits, linear | integrated | `single_regression_at_tail` | Transition is the last edge |
+| Unusable declared bad boundary | Repaired queue, head passes | integrated | `non_monotonic.rs::repaired_queue_head_passes_is_rejected` | Rejected as `InvalidBoundary`, exit 4 |
 | Regression repaired later (interior repair), default search | 20 commits, one repair | **known gap by default** (#103) | `non_monotonic.rs::interior_repair_is_misattributed_by_adjacent_search` | Adjacent search never observes the tail; reports high-confidence `FirstBad` for a non-persistent failure |
-| Regression repaired later, tail verification enabled | 20 commits, one repair | locally qualified | `non_monotonic.rs::verification_finds_the_interior_repair` | Bounded `Sample(8)` tail search reports `SuspectWindow` + `NonMonotonicEvidence`; opt-in via `--verify-monotonicity` |
-| Non-monotonic reporting contract | Synthetic observations | locally qualified | `non_monotonic.rs::observing_a_repair_forces_a_non_monotonic_window` | Engine can express it; strategy does not yet produce it |
-| Untestable revision at the boundary (timeout) | 20 commits, hanging transition | locally qualified | `unruly_probes.rs::timeout_at_boundary_yields_indeterminate_window` | `SuspectWindow` + `IndeterminateRevision` |
-| Untestable revision at the boundary (skip) | 20 commits, exit 125 transition | locally qualified | `unruly_probes.rs::skip_at_boundary_yields_skipped_window` | `SuspectWindow` + `SkippedRevision` |
-| Flaky interior commit with retries | 20 commits, deterministic [fail, pass, pass] | locally qualified | `unruly_probes.rs::flaky_interior_keeps_monotonic_verdict_with_degraded_confidence` | Majority verdict stands; confidence degrades to medium |
+| Regression repaired later, tail verification enabled | 20 commits, one repair | integrated | `non_monotonic.rs::verification_finds_the_interior_repair` | Bounded `Sample(8)` tail search reports `SuspectWindow` + `NonMonotonicEvidence`; opt-in via `--verify-monotonicity` |
+| Non-monotonic reporting contract | Synthetic observations | integrated | `non_monotonic.rs::observing_a_repair_forces_a_non_monotonic_window` | Reporting contract; the opt-in tail search produces this window |
+| Untestable revision at the boundary (timeout) | 20 commits, hanging transition | integrated | `unruly_probes.rs::timeout_at_boundary_yields_indeterminate_window` | `SuspectWindow` + `IndeterminateRevision` |
+| Untestable revision at the boundary (skip) | 20 commits, exit 125 transition | integrated | `unruly_probes.rs::skip_at_boundary_yields_skipped_window` | `SuspectWindow` + `SkippedRevision` |
+| Flaky interior commit with retries | 20 commits, deterministic [fail, pass, pass] | integrated | `unruly_probes.rs::flaky_interior_keeps_monotonic_verdict_with_degraded_confidence` | Majority verdict stands; confidence degrades to medium |
 | Anomaly below an observed boundary | Anomaly at 10, clean boundary later | characterized | `unruly_probes.rs` comments | Not reported: the search never observes it as evidence about the final transition |
-| Multiple independent regressions | — | planned | — | Prefix search finds the first; it does not enumerate all faults |
-| Interacting regressions (two passing changes fail together) | — | planned | — | Needs isolated/subset testing, not prefix search |
-| Overlapping / dependent regressions | — | planned | — | — |
+| Multiple independent regressions | — | planned (#106) | — | Prefix search finds the first; it does not enumerate all faults |
+| Interacting regressions (two passing changes fail together) | — | planned (#106) | — | Needs isolated/subset testing, not prefix search |
+| Overlapping / dependent regressions | — | planned (#106) | — | — |
 | Incorrectly supplied good boundary | — | planned | — | Only the bad-boundary rejection is covered today |
 | Flaky endpoints (endpoint probe times out under load) | — | observed | this campaign | A short probe deadline against a loaded host turns a healthy endpoint into `Indeterminate` and rejects the run; policy for endpoint retries is undefined |
 
@@ -42,38 +42,38 @@ topology it covers and its known limits.
 
 | Scenario | Status | Evidence | Limits / notes |
 |----------|--------|----------|----------------|
-| Timeout containment, Windows | locally qualified | `probe_taskkill_fallback_contains_timeout_tree`, `probe_kills_descendant_tree_on_timeout` | Job Object kills the tree; fallback covers timeouts only |
-| Native Windows Job Object assignment | locally qualified | `probe_establishes_native_job_containment` | Fails if assignment silently degrades to `taskkill` |
-| Descendant outliving a normal exit, Windows | locally qualified | `probe_job_contains_descendant_after_normal_exit` | Kill-on-close |
-| Descendant closing both pipes, Linux | locally qualified | `unix.rs::descendant_with_closed_pipes_cannot_outlive_probe` | Group lifetime tracked separately from pipe EOF; the group signal is best-effort, so a member outside the privilege boundary can survive while the leader's verdict stands |
-| Drain deadline marks output incomplete | implemented | `drain_remaining_preserves_queued_stderr_when_stdout_held_open` | A stream still held open at the grace deadline is marked truncated rather than presented as complete |
-| PID reuse during cleanup | locally qualified | `unix.rs::leader_terminated` (waitid/WNOWAIT) | Leader stays a zombie until the group signal is sent |
-| Unreaped children at the kill deadline | locally qualified | `unix.rs::incomplete_shutdown_transfers_child_to_reaper`; `reap_in_background` | Late exit is reaped by a detached waiter |
-| Truncation marker at the exact cap | implemented | `preview_marks_dropped_output_even_at_exact_cap` | — |
-| Cancellation and interruption | planned | — | `run_cancellable` exists; no qualification scenario yet |
-| Resumption / observation reuse | planned | — | Unit coverage exists; no queue-level scenario |
-| Concurrent investigations | planned | — | Per-probe groups exist; no contention scenario |
-| Resource budget enforcement | planned | — | Unix output accumulation is still uncapped (#101) |
+| Timeout containment, Windows | integrated | `probe_taskkill_fallback_contains_timeout_tree`, `probe_kills_descendant_tree_on_timeout` | Job Object kills the tree; fallback covers timeouts only |
+| Native Windows Job Object assignment | integrated | `probe_establishes_native_job_containment` | Fails if assignment silently degrades to `taskkill` |
+| Descendant outliving a normal exit, Windows | integrated | `probe_job_contains_descendant_after_normal_exit` | Kill-on-close |
+| Descendant closing both pipes, Linux | integrated | `unix.rs::descendant_with_closed_pipes_cannot_outlive_probe` | Group lifetime tracked separately from pipe EOF; the group signal is best-effort, so a member outside the privilege boundary can survive while the leader's verdict stands |
+| Drain deadline marks output incomplete | integrated | `drain_remaining_preserves_queued_stderr_when_stdout_held_open` | A stream still held open at the grace deadline is marked truncated rather than presented as complete |
+| PID reuse during cleanup | integrated | `unix.rs::leader_terminated` (waitid/WNOWAIT) | Leader stays a zombie until the group signal is sent |
+| Unreaped children at the kill deadline | integrated | `unix.rs::incomplete_shutdown_transfers_child_to_reaper`; `reap_in_background` | Late exit is reaped by a detached waiter |
+| Truncation marker at the exact cap | integrated | `preview_marks_dropped_output_even_at_exact_cap` | — |
+| Cancellation and interruption | planned (#107) | — | `run_cancellable` exists; no qualification scenario yet |
+| Resumption / observation reuse | planned (#107) | — | Unit coverage exists; no queue-level scenario |
+| Concurrent investigations | planned (#107) | — | Per-probe groups exist; no contention scenario |
+| Resource budget enforcement | planned (#107) | — | Unix output accumulation is still uncapped (#101) |
 | Escaped descendants (`setsid`) | documented limitation | `docs/follow-up-issues.md` §2 | Needs cgroup v2 or a PID namespace |
 
 ## Git and merge-queue topology
 
 | Scenario | Status | Notes |
 |----------|--------|-------|
-| Linear 20-commit queue | locally qualified | Above |
+| Linear 20-commit queue | integrated | Above |
 | Multi-commit PRs / attribution to PR identity | planned | Reports commit hashes today |
 | Merge commits | planned | `git_repo_builder_merge` covers fixture construction only |
 | Squash / rebase queue strategies | planned | — |
 | Synthetic merge-queue heads | planned | — |
 | Queue composition changing during recovery | planned | — |
-| Reference merge-queue recovery loop | planned | Baseline → enqueue → fail → diagnose → isolate → reverify → proceed |
+| Reference merge-queue recovery loop | planned (#108) | Baseline → enqueue → fail → diagnose → isolate → reverify → proceed |
 
 ## Scale and economics
 
 | Scenario | Status | Notes |
 |----------|--------|-------|
-| 20 changes | locally qualified | Asserted below naive sequential and near binary ideal |
-| 50 / 100 / larger | planned | — |
+| 20 changes | integrated | Asserted below naive sequential and near binary ideal |
+| 50 / 100 / larger | planned (#107) | — |
 | Cheap vs build-dependent probes | planned | — |
 | Cold vs warm execution | planned | — |
 | Sequential vs parallel probes | planned | No parallel probe execution today |
