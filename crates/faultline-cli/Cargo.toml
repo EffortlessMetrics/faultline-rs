@@ -23,6 +23,7 @@ faultline-git = { path = "../faultline-git", version = "0.1.0" }
 faultline-junit = { path = "../faultline-junit", version = "0.1.0" }
 faultline-loader = { path = "../faultline-loader", version = "0.1.0" }
 faultline-probe-exec = { path = "../faultline-probe-exec", version = "0.1.0" }
+faultline-queue = { path = "../faultline-queue", version = "0.1.0" }
 faultline-render = { path = "../faultline-render", version = "0.1.0" }
 faultline-sarif = { path = "../faultline-sarif", version = "0.1.0" }
 faultline-store = { path = "../faultline-store", version = "0.1.0" }
@@ -34,6 +35,7 @@ libc.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 faultline-fixtures = { path = "../faultline-fixtures" }
+faultline-ports = { path = "../faultline-ports", version = "0.1.0" }
 anyhow.workspace = true
 insta = { workspace = true }
 tempfile = "3"

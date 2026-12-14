@@ -1,0 +1,147 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RecoveryVerificationArtifact",
+  "type": "object",
+  "required": [
+    "current_evidence_fingerprint",
+    "plan_evidence_fingerprint",
+    "schema_version",
+    "verification"
+  ],
+  "properties": {
+    "current_evidence_fingerprint": {
+      "type": "string"
+    },
+    "plan_evidence_fingerprint": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "verification": {
+      "$ref": "#/definitions/RecoveryVerification"
+    }
+  },
+  "definitions": {
+    "CommitId": {
+      "type": "string"
+    },
+    "ObservationClass": {
+      "type": "string",
+      "enum": [
+        "Pass",
+        "Fail",
+        "Skip",
+        "Indeterminate"
+      ]
+    },
+    "RecoveryVerification": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "checks",
+            "outcome",
+            "reconstructed_entries"
+          ],
+          "properties": {
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/VerifiedCheck"
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "verified"
+              ]
+            },
+            "reconstructed_entries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "checks",
+            "failing_checks",
+            "outcome",
+            "reconstructed_entries"
+          ],
+          "properties": {
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/VerifiedCheck"
+              }
+            },
+            "failing_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            },
+            "reconstructed_entries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "actual",
+            "expected",
+            "outcome"
+          ],
+          "properties": {
+            "actual": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "stale_evidence"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "VerifiedCheck": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "class",
+        "commit"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "class": {
+          "$ref": "#/definitions/ObservationClass"
+        },
+        "commit": {
+          "$ref": "#/definitions/CommitId"
+        }
+      }
+    }
+  }
+}

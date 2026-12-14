@@ -27,23 +27,58 @@ use faultline_ports::{CheckoutPort, HistoryPort, ProbePort, QueueIntegrationPort
 use faultline_types::{
     AnalysisReport, AnalysisRequest, AttributionBasis, BoundaryBasis, CheckedOutRevision, CommitId,
     Confidence, DiagnosticFinding, ExperimentEvidence, FaultlineError, HistoryMode,
-    LocalizationOutcome, ProbeObservation, ProbeSpec, QueueEntry, Result, RevisionSpec, RunHandle,
-    SearchPolicy,
+    IntegrationStrategy, LocalizationOutcome, ProbeObservation, ProbeSpec, QueueEntry, Result,
+    RevisionSpec, RunHandle, SearchPolicy,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Instant;
 
-pub const QUEUE_REPORT_SCHEMA_VERSION: &str = "0.1.0";
+/// Version of the serialized queue manifest (`QueueDiagnosisRequest`).
+pub const QUEUE_REQUEST_SCHEMA_VERSION: &str = "0.1.0";
+/// Version of serialized queue diagnosis, recovery, and verification artifacts.
+pub const QUEUE_REPORT_SCHEMA_VERSION: &str = "0.2.0";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+fn default_queue_request_schema_version() -> String {
+    QUEUE_REQUEST_SCHEMA_VERSION.to_string()
+}
+
+fn default_repo_root() -> PathBuf {
+    PathBuf::from(".")
+}
+
+fn default_require_reproduction_fidelity() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NamedCheck {
     pub id: String,
     pub probe: ProbeSpec,
+    /// Optional literal substring expected in a failing probe's output (or in
+    /// a supplied failing observation's `failure_signature`) to establish that
+    /// the investigated failure mechanism was reproduced.
+    #[serde(default)]
+    pub expected_failure_signature: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl NamedCheck {
+    /// Stable identity of the check definition, independent of its queue
+    /// position. Supplied CI observations must match this and the probe spec.
+    pub fn check_fingerprint(&self) -> String {
+        let payload = serde_json::json!({
+            "id": self.id,
+            "probe": self.probe,
+            "expected_failure_signature": self.expected_failure_signature,
+        });
+        faultline_types::stable_hash(payload.to_string().as_bytes())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueueDiagnosisPolicy {
     pub search: SearchPolicy,
     pub max_subset_experiments: usize,
@@ -52,7 +87,17 @@ pub struct QueueDiagnosisPolicy {
     /// When true, a recovery plan is refused if an attribution rests only on
     /// an `observed_adjacent` boundary. Sampling or exhaustive verification
     /// is required before acting.
+    #[serde(default)]
     pub require_verified_boundary: bool,
+    /// When true (default), authoritative attribution requires the
+    /// reconstructed full queue tree to match the supplied failed merge-group
+    /// commit when one is provided, and refuses when none is provided.
+    #[serde(default = "default_require_reproduction_fidelity")]
+    pub require_reproduction_fidelity: bool,
+    /// When true, a check with an `expected_failure_signature` that cannot be
+    /// matched is refused instead of merely reporting mechanism uncertainty.
+    #[serde(default)]
+    pub require_failure_signature_match: bool,
 }
 
 impl Default for QueueDiagnosisPolicy {
@@ -63,47 +108,202 @@ impl Default for QueueDiagnosisPolicy {
             max_total_probes: Some(256),
             max_diagnosis_rounds: 32,
             require_verified_boundary: false,
+            require_reproduction_fidelity: true,
+            require_failure_signature_match: false,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Prior CI evidence that may be reused instead of executing an equivalent
+/// predicate again. Every material identity dimension is explicit so a
+/// different repository, tree, check definition, or environment cannot
+/// silently stand in for the observation being investigated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SuppliedObservation {
+    /// Stable identifier of this supplied evidence record (for example a CI
+    /// run/job or check-run identifier).
+    pub id: String,
+    /// Human/traceable origin such as `github-actions:run:123:job:456`.
+    pub source: String,
+    pub repository: String,
+    pub commit: CommitId,
+    pub tree: CommitId,
+    pub check_id: String,
+    pub check_fingerprint: String,
+    pub environment_fingerprint: String,
+    pub class: ObservationClass,
+    /// Observed failure signature for failing observations. Must be present
+    /// and match the check's expected signature when one is configured.
+    #[serde(default)]
+    pub failure_signature: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReusedEvidence {
+    pub supplied_id: String,
+    pub source: String,
+    pub check_id: String,
+    pub supplied_commit: CommitId,
+    pub observed_commit: CommitId,
+    pub class: ObservationClass,
+    /// `exact_commit` or `tree_equivalent_expected_head`.
+    pub equivalence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RejectedEvidence {
+    pub supplied_id: String,
+    pub check_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FidelityStatus {
+    /// Reconstructed full-queue tree equals the supplied failed merge-group
+    /// commit tree under the declared integration strategy.
+    Verified,
+    /// Reconstructed and expected trees differ; no authoritative attribution.
+    Mismatch,
+    /// No failed merge-group commit was supplied.
+    NotProvided,
+    /// Expected or reconstructed commit/tree could not be resolved.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FidelityAssessment {
+    pub strategy: IntegrationStrategy,
+    pub expected_commit: Option<CommitId>,
+    pub expected_tree: Option<CommitId>,
+    pub reconstructed_commit: Option<CommitId>,
+    pub reconstructed_tree: Option<CommitId>,
+    pub status: FidelityStatus,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckObservationSummary {
+    pub check_id: String,
+    pub class: ObservationClass,
+    pub failure_signature_checked: bool,
+    pub failure_signature_matched: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReproductionAssessment {
+    /// The reconstructed full queue reproduced a failing check. Whether the
+    /// failure mechanism was verified depends on the expected signature.
+    Reproduced {
+        failing_checks: Vec<String>,
+        mechanism_verified: bool,
+    },
+    /// The reconstructed queue passed the supplied checks when its tree
+    /// matched the failed commit tree. This is inability to reproduce, not
+    /// proof that the original failure was transient.
+    NotReproduced {
+        observed_checks: Vec<CheckObservationSummary>,
+        reasons: Vec<String>,
+    },
+    /// The reconstructed queue failed, but the failure output/signature did
+    /// not establish equivalence with the failure being investigated.
+    MechanismUnverified {
+        failing_checks: Vec<String>,
+        reasons: Vec<String>,
+    },
+    /// Reproduction fidelity was not established (missing or mismatched
+    /// failed merge-group commit/tree).
+    FidelityNotEstablished { reasons: Vec<String> },
+    /// The known-good baseline itself failed one or more checks.
+    BaselineNotGood { failing_checks: Vec<String> },
+    /// The diagnosis stopped before reproduction could be assessed (for
+    /// example budget exhaustion or an unapplicable change).
+    Incomplete { reasons: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueueDiagnosisRequest {
+    #[serde(default = "default_queue_request_schema_version")]
+    pub schema_version: String,
+    #[serde(default = "default_repo_root")]
     pub repo_root: PathBuf,
+    /// Known-good baseline commit the queue starts from.
     pub base: CommitId,
+    /// Ordered queue entries; order is part of the queue identity.
     pub entries: Vec<QueueEntry>,
     pub checks: Vec<NamedCheck>,
     pub policy: QueueDiagnosisPolicy,
+    /// Actual failed merge-group/queue commit from CI. Required for
+    /// authoritative attribution under the default policy.
+    #[serde(default)]
+    pub expected_failed_commit: Option<CommitId>,
+    /// Representation to materialize for the queue.
+    #[serde(default)]
+    pub integration_strategy: IntegrationStrategy,
+    /// Repository identity (for example `github.com/org/repo`). Required to
+    /// accept supplied CI observations.
+    #[serde(default)]
+    pub repository_identity: Option<String>,
+    /// Toolchain/OS/run-environment identity for supplied observations.
+    #[serde(default)]
+    pub environment_fingerprint: Option<String>,
+    /// External queue generation/composition identity for stale-generation
+    /// detection and deduplication.
+    #[serde(default)]
+    pub queue_generation: Option<String>,
+    /// Prior CI observations available for reuse after identity validation.
+    #[serde(default)]
+    pub supplied_observations: Vec<SuppliedObservation>,
 }
 
 impl QueueDiagnosisRequest {
-    /// Stable identity of the queue composition and check predicates. A plan
-    /// is stale if this changes before the queue is reconstructed.
+    /// Stable identity of the queue composition, failed commit, strategy,
+    /// checks, policy, and supplied evidence. A plan is stale if this changes
+    /// before the queue is reconstructed.
     pub fn evidence_fingerprint(&self) -> String {
         let payload = serde_json::json!({
             "base": self.base.0,
             "entries": self.entries,
             "checks": self.checks,
             "policy": self.policy,
+            "expected_failed_commit": self.expected_failed_commit,
+            "integration_strategy": self.integration_strategy,
+            "repository_identity": self.repository_identity,
+            "environment_fingerprint": self.environment_fingerprint,
+            "queue_generation": self.queue_generation,
+            "supplied_observations": self.supplied_observations,
         });
         faultline_types::stable_hash(payload.to_string().as_bytes())
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QueueAccounting {
+    /// Total executions of a probe predicate during this investigation.
     pub predicate_executions: usize,
+    /// Subset of executions spent verifying the reconstructed queue.
+    pub verification_executions: usize,
+    /// Subset of executions spent in Faultline prefix searches.
     pub prefix_search_executions: usize,
+    /// In-investigation observation cache hits.
     pub cache_reuses: usize,
+    /// Supplied CI observations reused without executing the predicate.
+    pub reused_observations: usize,
+    /// Supplied observations rejected by identity/signature validation.
+    pub rejected_supplied_observations: usize,
     pub checkouts: usize,
+    /// Queue reconstruction/integration calls (includes cached misses only).
     pub integration_calls: usize,
     pub subset_experiments: usize,
     pub search_runs: usize,
+    /// Sum of raw probe durations for newly executed predicates.
+    pub total_probe_duration_ms: u64,
 }
 
 /// Comparative compute measurements shipped with a recovery artifact so a
 /// consumer can see what the diagnosis cost relative to elementary baselines.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BaselineComparison {
     pub queue_entries: usize,
     /// One predicate execution per queue entry (naive sequential testing).
@@ -115,8 +315,16 @@ pub struct BaselineComparison {
     pub faultline_predicate_executions: usize,
     /// Subset of executions attributable to Faultline's prefix searches.
     pub faultline_prefix_search_executions: usize,
-    /// Probe results satisfied from the observation cache instead of re-run.
+    /// Subset of executions spent verifying the reconstructed queue.
+    pub faultline_verification_executions: usize,
+    /// Probe results satisfied from the in-investigation observation cache.
     pub faultline_cache_reuses: usize,
+    /// Supplied CI observations reused instead of executing the predicate.
+    pub faultline_reused_observations: usize,
+    /// Queue reconstruction calls (synthetic states / subset states).
+    pub faultline_queue_reconstruction_calls: usize,
+    pub faultline_subset_experiments: usize,
+    pub faultline_search_runs: usize,
 }
 
 /// Ideal probe executions for binary narrowing over `n` revisions with known
@@ -125,8 +333,8 @@ pub fn ideal_binary_probes(n: usize) -> usize {
     if n < 2 {
         return n;
     }
-    let mut levels = 0usize;
     let mut width = n - 1;
+    let mut levels = 0usize;
     while width > 1 {
         width = width.div_ceil(2);
         levels += 1;
@@ -145,11 +353,16 @@ fn baseline_comparison(queue_entries: usize, accounting: &QueueAccounting) -> Ba
         ideal_binary_probes: ideal_binary_probes(queue_entries),
         faultline_predicate_executions: accounting.predicate_executions,
         faultline_prefix_search_executions: accounting.prefix_search_executions,
+        faultline_verification_executions: accounting.verification_executions,
         faultline_cache_reuses: accounting.cache_reuses,
+        faultline_reused_observations: accounting.reused_observations,
+        faultline_queue_reconstruction_calls: accounting.integration_calls,
+        faultline_subset_experiments: accounting.subset_experiments,
+        faultline_search_runs: accounting.search_runs,
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExperimentRecord {
     pub check_id: String,
     /// Queue entry ids in this reconstructed state (empty means baseline).
@@ -158,7 +371,7 @@ pub struct ExperimentRecord {
     pub class: ObservationClass,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum QueueDiagnosisStatus {
     Complete,
@@ -167,9 +380,14 @@ pub enum QueueDiagnosisStatus {
     Inconclusive,
     BudgetExhausted,
     UnapplicableChange,
+    /// Reconstructed tree does not match the supplied failed merge-group
+    /// commit tree, so attribution would not be authoritative.
+    FidelityMismatch,
+    /// No usable failed merge-group commit/fidelity was supplied or readable.
+    FidelityUnverified,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueueDiagnosisReport {
     pub schema_version: String,
     pub evidence_fingerprint: String,
@@ -182,9 +400,13 @@ pub struct QueueDiagnosisReport {
     pub findings: Vec<DiagnosticFinding>,
     pub experiments: Vec<ExperimentRecord>,
     pub accounting: QueueAccounting,
+    pub fidelity: FidelityAssessment,
+    pub reproduction: ReproductionAssessment,
+    pub reused_evidence: Vec<ReusedEvidence>,
+    pub rejected_evidence: Vec<RejectedEvidence>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RecoveryPlanDecision {
     Proposed,
@@ -192,7 +414,7 @@ pub enum RecoveryPlanDecision {
     Refused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RecoveryPlan {
     pub schema_version: String,
     pub evidence_fingerprint: String,
@@ -203,14 +425,14 @@ pub struct RecoveryPlan {
     pub notes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerifiedCheck {
     pub check_id: String,
     pub commit: CommitId,
     pub class: ObservationClass,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum RecoveryVerification {
     Verified {
@@ -228,12 +450,23 @@ pub enum RecoveryVerification {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryVerificationArtifact {
+    pub schema_version: String,
+    pub plan_evidence_fingerprint: String,
+    pub current_evidence_fingerprint: String,
+    pub verification: RecoveryVerification,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RecoveryOutcome {
     Recovered {
         final_entries: Vec<String>,
         verified_checks: Vec<String>,
+    },
+    NoAction {
+        reasons: Vec<String>,
     },
     Refused {
         reasons: Vec<String>,
@@ -252,7 +485,7 @@ pub enum RecoveryOutcome {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RecoveryReport {
     pub schema_version: String,
     pub diagnosis: QueueDiagnosisReport,
@@ -261,6 +494,8 @@ pub struct RecoveryReport {
     pub outcome: RecoveryOutcome,
     pub accounting: QueueAccounting,
     pub comparison: BaselineComparison,
+    #[serde(default)]
+    pub wall_clock_ms: u64,
 }
 
 /// Memory-only run store used by the controller's internal localization
@@ -330,17 +565,24 @@ impl CheckoutPort for CountingCheckout<'_> {
 }
 
 struct Oracle<'a> {
+    request: &'a QueueDiagnosisRequest,
     base: &'a CommitId,
     checkouts: &'a dyn CheckoutPort,
     checkout_count: &'a Cell<usize>,
     probe: &'a dyn ProbePort,
     integration: &'a dyn QueueIntegrationPort,
     cache: RefCell<HashMap<(String, String), ProbeObservation>>,
+    supplied_sources: RefCell<HashMap<(String, String), SuppliedObservation>>,
     materials: RefCell<HashMap<String, std::result::Result<Vec<CommitId>, String>>>,
+    tree_cache: RefCell<HashMap<String, std::result::Result<CommitId, String>>>,
     commit_entries: RefCell<HashMap<String, Vec<String>>>,
     experiments: RefCell<Vec<ExperimentRecord>>,
+    reused_evidence: RefCell<Vec<ReusedEvidence>>,
+    rejected_evidence: RefCell<Vec<RejectedEvidence>>,
+    rejected_keys: RefCell<std::collections::HashSet<(String, String, String)>>,
     accounting: RefCell<QueueAccounting>,
     in_prefix_search: Cell<bool>,
+    in_verification: Cell<bool>,
     max_total_probes: Option<usize>,
     max_subset_experiments: usize,
 }
@@ -356,6 +598,31 @@ impl<'a> Oracle<'a> {
         self.experiments.borrow().clone()
     }
 
+    fn reused_evidence(&self) -> Vec<ReusedEvidence> {
+        self.reused_evidence.borrow().clone()
+    }
+
+    fn rejected_evidence(&self) -> Vec<RejectedEvidence> {
+        self.rejected_evidence.borrow().clone()
+    }
+
+    fn tree_of(&self, commit: &CommitId) -> Result<CommitId> {
+        if let Some(cached) = self.tree_cache.borrow().get(&commit.0) {
+            return match cached {
+                Ok(tree) => Ok(tree.clone()),
+                Err(message) => Err(FaultlineError::Git(message.clone())),
+            };
+        }
+        let result = self
+            .integration
+            .tree_id(commit)
+            .map_err(|err| err.to_string());
+        self.tree_cache
+            .borrow_mut()
+            .insert(commit.0.clone(), result.clone());
+        result.map_err(FaultlineError::Git)
+    }
+
     fn materialize_entries(&self, entries: &[QueueEntry]) -> Result<Vec<CommitId>> {
         if entries.is_empty() {
             self.commit_entries
@@ -365,7 +632,7 @@ impl<'a> Oracle<'a> {
         }
         let key = entries
             .iter()
-            .map(|entry| entry.id.as_str())
+            .map(|entry| format!("{}:{}", entry.id, entry.head.0))
             .collect::<Vec<_>>()
             .join("\u{1f}");
         if let Some(cached) = self.materials.borrow().get(&key) {
@@ -377,13 +644,15 @@ impl<'a> Oracle<'a> {
         self.accounting.borrow_mut().integration_calls += 1;
         let result = self
             .integration
-            .integrate(self.base, entries)
+            .integrate_with_strategy(self.base, entries, self.request.integration_strategy)
             .map_err(|err| err.to_string());
         if let Ok(states) = &result {
             let ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
             let mut map = self.commit_entries.borrow_mut();
             for (index, commit) in states.iter().enumerate() {
-                map.insert(commit.0.clone(), ids[..=index].to_vec());
+                if let Some(prefix) = ids.get(..=index) {
+                    map.insert(commit.0.clone(), prefix.to_vec());
+                }
             }
         }
         self.materials.borrow_mut().insert(key, result.clone());
@@ -391,6 +660,179 @@ impl<'a> Oracle<'a> {
             Ok(states) => Ok(states),
             Err(message) => Err(FaultlineError::Integration(message)),
         }
+    }
+
+    fn record_rejected(&self, observation: &SuppliedObservation, reason: String) {
+        let key = (
+            observation.id.clone(),
+            observation.check_id.clone(),
+            observation.commit.0.clone(),
+        );
+        if self.rejected_keys.borrow_mut().insert(key) {
+            self.accounting.borrow_mut().rejected_supplied_observations += 1;
+            self.rejected_evidence.borrow_mut().push(RejectedEvidence {
+                supplied_id: observation.id.clone(),
+                check_id: observation.check_id.clone(),
+                reason,
+            });
+        }
+    }
+
+    fn is_full_queue_head(&self, commit: &CommitId) -> bool {
+        let expected_ids: Vec<String> = self
+            .request
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        if expected_ids.is_empty() {
+            return commit == self.base;
+        }
+        self.commit_entries
+            .borrow()
+            .get(&commit.0)
+            .is_some_and(|ids| ids == &expected_ids)
+    }
+
+    fn try_supplied(
+        &self,
+        commit: &CommitId,
+        check: &NamedCheck,
+    ) -> Result<Option<ProbeObservation>> {
+        if self.request.supplied_observations.is_empty() {
+            return Ok(None);
+        }
+        let candidates: Vec<SuppliedObservation> = self
+            .request
+            .supplied_observations
+            .iter()
+            .filter(|observation| observation.check_id == check.id)
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let actual_tree = match self.tree_of(commit) {
+            Ok(tree) => tree,
+            Err(err) => {
+                for observation in &candidates {
+                    self.record_rejected(
+                        observation,
+                        format!("cannot resolve tree for {commit:?}: {err}"),
+                    );
+                }
+                return Ok(None);
+            }
+        };
+        let check_fingerprint = check.check_fingerprint();
+        let expected_failed = self.request.expected_failed_commit.as_ref();
+        let full_head = self.is_full_queue_head(commit);
+        for observation in candidates {
+            let mut rejection = None;
+            if observation.commit != *commit {
+                let expected_head_equivalence =
+                    expected_failed == Some(&observation.commit) && full_head;
+                if expected_head_equivalence {
+                    // Tree equality below must still hold before reuse.
+                } else if full_head && observation.tree == actual_tree {
+                    rejection = Some(format!(
+                        "commit identity mismatch: observing {}, observation is for {} (tree-equivalent substitution is allowed only for the full queue head matching the failed merge-group commit)",
+                        commit.0, observation.commit.0
+                    ));
+                } else {
+                    // Observation belongs to a different queue state; it is not
+                    // a candidate for this commit and is not a rejection.
+                    continue;
+                }
+            }
+            if rejection.is_none()
+                && self.request.repository_identity.as_deref()
+                    != Some(observation.repository.as_str())
+            {
+                rejection = Some(format!(
+                    "repository identity mismatch: manifest has {:?}, observation has '{}'",
+                    self.request.repository_identity, observation.repository
+                ));
+            } else if rejection.is_none()
+                && self.request.environment_fingerprint.as_deref()
+                    != Some(observation.environment_fingerprint.as_str())
+            {
+                rejection = Some(format!(
+                    "environment fingerprint mismatch: manifest has {:?}, observation has '{}'",
+                    self.request.environment_fingerprint, observation.environment_fingerprint
+                ));
+            } else if rejection.is_none() && observation.check_fingerprint != check_fingerprint {
+                rejection = Some(format!(
+                    "check definition fingerprint mismatch: expected '{check_fingerprint}', observation has '{}'",
+                    observation.check_fingerprint
+                ));
+            } else if rejection.is_none() && observation.tree != actual_tree {
+                rejection = Some(format!(
+                    "tree identity mismatch: reconstructed state has {}, observation has {}",
+                    actual_tree.0, observation.tree.0
+                ));
+            }
+            if rejection.is_none()
+                && observation.class == ObservationClass::Fail
+                && let Some(expected_signature) = &check.expected_failure_signature
+            {
+                match &observation.failure_signature {
+                    Some(actual)
+                        if actual == expected_signature || actual.contains(expected_signature) => {}
+                    Some(actual) => {
+                        rejection = Some(format!(
+                            "failure signature mismatch: expected '{expected_signature}', observation has '{actual}'"
+                        ));
+                    }
+                    None => {
+                        rejection = Some(format!(
+                            "failing supplied observation has no failure_signature; expected '{expected_signature}'"
+                        ));
+                    }
+                }
+            }
+            if let Some(reason) = rejection {
+                self.record_rejected(&observation, reason);
+                continue;
+            }
+            let key = (check.id.clone(), commit.0.clone());
+            let equivalence = if observation.commit == *commit {
+                "exact_commit"
+            } else {
+                "tree_equivalent_expected_head"
+            };
+            let synthetic = ProbeObservation {
+                commit: commit.clone(),
+                class: observation.class,
+                kind: check.probe.kind(),
+                exit_code: None,
+                timed_out: false,
+                duration_ms: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                sequence_index: 0,
+                signal_number: None,
+                probe_command: String::new(),
+                working_dir: String::new(),
+                flake_signal: None,
+            };
+            self.accounting.borrow_mut().reused_observations += 1;
+            self.reused_evidence.borrow_mut().push(ReusedEvidence {
+                supplied_id: observation.id.clone(),
+                source: observation.source.clone(),
+                check_id: check.id.clone(),
+                supplied_commit: observation.commit.clone(),
+                observed_commit: commit.clone(),
+                class: observation.class,
+                equivalence: equivalence.to_string(),
+            });
+            self.supplied_sources
+                .borrow_mut()
+                .insert(key.clone(), observation);
+            self.cache.borrow_mut().insert(key, synthetic.clone());
+            return Ok(Some(synthetic));
+        }
+        Ok(None)
     }
 
     fn observe_in_checkout(
@@ -418,8 +860,12 @@ impl<'a> Oracle<'a> {
             if self.in_prefix_search.get() {
                 accounting.prefix_search_executions += 1;
             }
+            if self.in_verification.get() {
+                accounting.verification_executions += 1;
+            }
         }
         let observation = self.probe.run(checkout, &check.probe)?;
+        self.accounting.borrow_mut().total_probe_duration_ms += observation.duration_ms;
         self.cache.borrow_mut().insert(key, observation.clone());
         let entries = self
             .commit_entries
@@ -436,24 +882,46 @@ impl<'a> Oracle<'a> {
         Ok(observation)
     }
 
-    fn observe_at_commit(&self, commit: &CommitId, check: &NamedCheck) -> Result<ObservationClass> {
+    fn observe_observation_at_commit(
+        &self,
+        commit: &CommitId,
+        check: &NamedCheck,
+    ) -> Result<ProbeObservation> {
         let key = (check.id.clone(), commit.0.clone());
-        let cached_class = self
-            .cache
-            .borrow()
-            .get(&key)
-            .map(|observation| observation.class);
-        if let Some(class) = cached_class {
+        if let Some(observation) = self.cache.borrow().get(&key).cloned() {
             self.accounting.borrow_mut().cache_reuses += 1;
-            return Ok(class);
+            return Ok(observation);
+        }
+        if let Some(supplied) = self.try_supplied(commit, check)? {
+            return Ok(supplied);
         }
         let checkout = self.checkouts.checkout_revision(commit)?;
         let observed = self.observe_in_checkout(&checkout, check);
         let cleanup = self.checkouts.cleanup_checkout(&checkout);
         match (observed, cleanup) {
-            (Ok(observation), Ok(())) => Ok(observation.class),
+            (Ok(observation), Ok(())) => Ok(observation),
             (Err(err), _) | (Ok(_), Err(err)) => Err(err),
         }
+    }
+
+    fn observe_at_commit(&self, commit: &CommitId, check: &NamedCheck) -> Result<ObservationClass> {
+        Ok(self.observe_observation_at_commit(commit, check)?.class)
+    }
+
+    fn failure_signature_matches(&self, commit: &CommitId, check: &NamedCheck) -> Option<bool> {
+        let expected = check.expected_failure_signature.as_ref()?;
+        let key = (check.id.clone(), commit.0.clone());
+        if let Some(supplied) = self.supplied_sources.borrow().get(&key) {
+            return Some(
+                supplied
+                    .failure_signature
+                    .as_deref()
+                    .is_some_and(|actual| actual == expected || actual.contains(expected)),
+            );
+        }
+        let cache = self.cache.borrow();
+        let observation = cache.get(&key)?;
+        Some(observation.stdout.contains(expected) || observation.stderr.contains(expected))
     }
 
     fn evaluate_entries(
@@ -539,6 +1007,7 @@ impl<'a> QueueController<'a> {
     }
 
     pub fn recover(&self, request: &QueueDiagnosisRequest) -> Result<RecoveryReport> {
+        let started = Instant::now();
         let checkout_count = Cell::new(0usize);
         let counting = CountingCheckout {
             inner: self.checkout,
@@ -554,10 +1023,7 @@ impl<'a> QueueController<'a> {
                 plan.reasons.clone()
             };
             let outcome = if plan.decision == RecoveryPlanDecision::NoAction {
-                RecoveryOutcome::Recovered {
-                    final_entries: plan.kept_entries.clone(),
-                    verified_checks: Vec::new(),
-                }
+                RecoveryOutcome::NoAction { reasons }
             } else {
                 RecoveryOutcome::Refused { reasons }
             };
@@ -571,6 +1037,7 @@ impl<'a> QueueController<'a> {
                 outcome,
                 accounting,
                 comparison,
+                wall_clock_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             });
         }
         let verification = verify_recovery_with_oracle(request, &plan, &oracle)?;
@@ -605,6 +1072,7 @@ impl<'a> QueueController<'a> {
             outcome,
             accounting,
             comparison,
+            wall_clock_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         })
     }
 
@@ -619,7 +1087,22 @@ impl<'a> QueueController<'a> {
             count: &checkout_count,
         };
         let oracle = self.make_oracle(request, &counting, &checkout_count);
+        oracle.in_verification.set(true);
         verify_recovery_with_oracle(request, plan, &oracle)
+    }
+
+    pub fn verify_recovery_artifact(
+        &self,
+        request: &QueueDiagnosisRequest,
+        plan: &RecoveryPlan,
+    ) -> Result<RecoveryVerificationArtifact> {
+        let verification = self.verify_recovery(request, plan)?;
+        Ok(RecoveryVerificationArtifact {
+            schema_version: QUEUE_REPORT_SCHEMA_VERSION.to_string(),
+            plan_evidence_fingerprint: plan.evidence_fingerprint.clone(),
+            current_evidence_fingerprint: request.evidence_fingerprint(),
+            verification,
+        })
     }
 
     fn make_oracle<'o>(
@@ -629,17 +1112,24 @@ impl<'a> QueueController<'a> {
         checkout_count: &'o Cell<usize>,
     ) -> Oracle<'o> {
         Oracle {
+            request,
             base: &request.base,
             checkouts: checking,
             checkout_count,
             probe: self.probe,
             integration: self.integration,
             cache: RefCell::new(HashMap::new()),
+            supplied_sources: RefCell::new(HashMap::new()),
             materials: RefCell::new(HashMap::new()),
+            tree_cache: RefCell::new(HashMap::new()),
             commit_entries: RefCell::new(HashMap::new()),
             experiments: RefCell::new(Vec::new()),
+            reused_evidence: RefCell::new(Vec::new()),
+            rejected_evidence: RefCell::new(Vec::new()),
+            rejected_keys: RefCell::new(std::collections::HashSet::new()),
             accounting: RefCell::new(QueueAccounting::default()),
             in_prefix_search: Cell::new(false),
+            in_verification: Cell::new(false),
             max_total_probes: request.policy.max_total_probes,
             max_subset_experiments: request.policy.max_subset_experiments,
         }
@@ -660,12 +1150,124 @@ impl<'a> QueueController<'a> {
         let mut unapplicable = false;
         let mut any_failing_check = false;
         let mut any_satisfied_check = true;
+        let mut head_observations: Vec<CheckObservationSummary> = Vec::new();
+        let mut head_failing_checks: Vec<String> = Vec::new();
+        let mut baseline_failing_checks: Vec<String> = Vec::new();
+        let mut mechanism_unverified = false;
+        let mut mechanism_reasons: Vec<String> = Vec::new();
+        let mut fidelity = FidelityAssessment {
+            strategy: request.integration_strategy,
+            expected_commit: request.expected_failed_commit.clone(),
+            expected_tree: None,
+            reconstructed_commit: None,
+            reconstructed_tree: None,
+            status: FidelityStatus::NotProvided,
+            reasons: Vec::new(),
+        };
 
         // Materialize the full queue once up front; this also registers commit
-        // identities so cached observations map back to entry subsets.
-        if let Err(err) = oracle.materialize_entries(&request.entries) {
-            unapplicable = true;
-            status_reasons.push(err.to_string());
+        // identities so cached observations map back to entry subsets, and
+        // establishes tree-content fidelity against the actual failed commit.
+        match oracle.materialize_entries(&request.entries) {
+            Ok(states) => {
+                let full_head = states
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| request.base.clone());
+                fidelity.reconstructed_commit = Some(full_head.clone());
+                fidelity.reconstructed_tree = oracle.tree_of(&full_head).ok();
+                if fidelity.reconstructed_tree.is_none() {
+                    fidelity.status = FidelityStatus::Unreadable;
+                    fidelity
+                        .reasons
+                        .push("cannot resolve reconstructed queue head tree identity".into());
+                } else if let Some(expected) = &request.expected_failed_commit {
+                    match oracle.tree_of(expected) {
+                        Ok(expected_tree) => {
+                            fidelity.expected_tree = Some(expected_tree.clone());
+                            if fidelity.reconstructed_tree.as_ref() == Some(&expected_tree) {
+                                fidelity.status = FidelityStatus::Verified;
+                                fidelity.reasons.push(format!(
+                                    "reconstructed queue tree {} matches failed commit {} under {:?} integration",
+                                    expected_tree.0, expected.0, request.integration_strategy
+                                ));
+                            } else {
+                                fidelity.status = FidelityStatus::Mismatch;
+                                let reconstructed = fidelity
+                                    .reconstructed_tree
+                                    .as_ref()
+                                    .map(|tree| tree.0.as_str())
+                                    .unwrap_or("<unknown>");
+                                fidelity.reasons.push(format!(
+                                    "reconstructed queue tree {reconstructed} does not match failed commit {} tree {} under {:?} integration",
+                                    expected.0, expected_tree.0, request.integration_strategy
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            fidelity.status = FidelityStatus::Unreadable;
+                            fidelity.reasons.push(format!(
+                                "cannot resolve expected failed commit {}: {err}",
+                                expected.0
+                            ));
+                        }
+                    }
+                } else {
+                    let reconstructed = fidelity
+                        .reconstructed_tree
+                        .as_ref()
+                        .map(|tree| tree.0.as_str())
+                        .unwrap_or("<unknown>");
+                    fidelity.reasons.push(format!(
+                        "no failed merge-group commit supplied; reconstructed tree is {reconstructed}"
+                    ));
+                }
+            }
+            Err(err) => {
+                unapplicable = true;
+                status_reasons.push(err.to_string());
+                fidelity.status = FidelityStatus::Unreadable;
+                fidelity
+                    .reasons
+                    .push("full queue could not be reconstructed".into());
+            }
+        }
+
+        let fidelity_blocks = if unapplicable {
+            false
+        } else {
+            match fidelity.status {
+                FidelityStatus::Verified => false,
+                FidelityStatus::NotProvided => request.policy.require_reproduction_fidelity,
+                FidelityStatus::Mismatch | FidelityStatus::Unreadable => true,
+            }
+        };
+        if fidelity_blocks {
+            let status = if fidelity.status == FidelityStatus::Mismatch {
+                QueueDiagnosisStatus::FidelityMismatch
+            } else {
+                QueueDiagnosisStatus::FidelityUnverified
+            };
+            status_reasons.extend(fidelity.reasons.clone());
+            return Ok(QueueDiagnosisReport {
+                schema_version: QUEUE_REPORT_SCHEMA_VERSION.to_string(),
+                evidence_fingerprint: fingerprint,
+                base: request.base.clone(),
+                entries: request.entries.clone(),
+                checks: request.checks.clone(),
+                policy: request.policy.clone(),
+                status,
+                status_reasons,
+                findings: Vec::new(),
+                experiments: oracle.experiments(),
+                accounting: oracle.snapshot_accounting(),
+                reproduction: ReproductionAssessment::FidelityNotEstablished {
+                    reasons: fidelity.reasons.clone(),
+                },
+                fidelity,
+                reused_evidence: oracle.reused_evidence(),
+                rejected_evidence: oracle.rejected_evidence(),
+            });
         }
 
         if !unapplicable {
@@ -689,6 +1291,7 @@ impl<'a> QueueController<'a> {
                 if base_class != ObservationClass::Pass {
                     baseline_not_good = true;
                     any_satisfied_check = false;
+                    baseline_failing_checks.push(check.id.clone());
                     status_reasons.push(format!(
                         "baseline {} evaluated as {:?} for check '{}'",
                         request.base.0, base_class, check.id
@@ -710,8 +1313,9 @@ impl<'a> QueueController<'a> {
                     .last()
                     .cloned()
                     .unwrap_or_else(|| request.base.clone());
-                let head_class = match oracle.observe_at_commit(&full_head, check) {
-                    Ok(class) => class,
+                let head_observation = match oracle.observe_observation_at_commit(&full_head, check)
+                {
+                    Ok(observation) => observation,
                     Err(FaultlineError::BudgetExhausted(message)) => {
                         budget_exhausted = true;
                         status_reasons.push(message);
@@ -726,12 +1330,25 @@ impl<'a> QueueController<'a> {
                     }
                     Err(err) => return Err(err),
                 };
+                let head_class = head_observation.class;
                 if head_class == ObservationClass::Pass {
+                    head_observations.push(CheckObservationSummary {
+                        check_id: check.id.clone(),
+                        class: head_class,
+                        failure_signature_checked: false,
+                        failure_signature_matched: None,
+                    });
                     continue;
                 }
                 if head_class != ObservationClass::Fail {
                     any_satisfied_check = false;
                     inconclusive = true;
+                    head_observations.push(CheckObservationSummary {
+                        check_id: check.id.clone(),
+                        class: head_class,
+                        failure_signature_checked: false,
+                        failure_signature_matched: None,
+                    });
                     status_reasons.push(format!(
                         "queue head evaluated as {:?} for check '{}'; cannot localize an unusable observation",
                         head_class, check.id
@@ -747,6 +1364,42 @@ impl<'a> QueueController<'a> {
                     ));
                     continue;
                 }
+                let signature_checked = check.expected_failure_signature.is_some();
+                let signature_matched = if signature_checked {
+                    oracle.failure_signature_matches(&full_head, check)
+                } else {
+                    None
+                };
+                head_observations.push(CheckObservationSummary {
+                    check_id: check.id.clone(),
+                    class: head_class,
+                    failure_signature_checked: signature_checked,
+                    failure_signature_matched: signature_matched,
+                });
+                if signature_checked && signature_matched != Some(true) {
+                    mechanism_unverified = true;
+                    any_satisfied_check = false;
+                    inconclusive = true;
+                    let reason = format!(
+                        "check '{}' failed but observed output did not establish the expected failure signature '{}'",
+                        check.id,
+                        check
+                            .expected_failure_signature
+                            .as_deref()
+                            .unwrap_or_default()
+                    );
+                    mechanism_reasons.push(reason.clone());
+                    status_reasons.push(reason.clone());
+                    findings.push(unresolved_finding(
+                        &check.id,
+                        Vec::new(),
+                        vec![full_head.clone()],
+                        vec![reason],
+                        Confidence::low(),
+                    ));
+                    continue;
+                }
+                head_failing_checks.push(check.id.clone());
                 any_failing_check = true;
 
                 let mut active_entries = request.entries.clone();
@@ -1081,6 +1734,56 @@ impl<'a> QueueController<'a> {
             QueueDiagnosisStatus::Complete
         };
 
+        let reproduction = if baseline_not_good {
+            ReproductionAssessment::BaselineNotGood {
+                failing_checks: baseline_failing_checks,
+            }
+        } else if mechanism_unverified {
+            ReproductionAssessment::MechanismUnverified {
+                failing_checks: head_failing_checks,
+                reasons: mechanism_reasons,
+            }
+        } else if !head_failing_checks.is_empty()
+            && head_failing_checks.iter().all(|id| {
+                request
+                    .checks
+                    .iter()
+                    .find(|check| &check.id == id)
+                    .is_some_and(|check| {
+                        check.expected_failure_signature.is_some()
+                            && oracle.failure_signature_matches(
+                                fidelity
+                                    .reconstructed_commit
+                                    .as_ref()
+                                    .unwrap_or(&request.base),
+                                check,
+                            ) == Some(true)
+                    })
+            })
+        {
+            ReproductionAssessment::Reproduced {
+                failing_checks: head_failing_checks,
+                mechanism_verified: true,
+            }
+        } else if !head_failing_checks.is_empty() {
+            ReproductionAssessment::Reproduced {
+                failing_checks: head_failing_checks,
+                mechanism_verified: false,
+            }
+        } else if budget_exhausted || unapplicable || head_observations.len() < request.checks.len()
+        {
+            ReproductionAssessment::Incomplete {
+                reasons: status_reasons.clone(),
+            }
+        } else {
+            ReproductionAssessment::NotReproduced {
+                observed_checks: head_observations,
+                reasons: vec![
+                    "reconstructed queue head passed every supplied check; the original failure was not reproduced (this does not by itself prove it was transient)".into(),
+                ],
+            }
+        };
+
         Ok(QueueDiagnosisReport {
             schema_version: QUEUE_REPORT_SCHEMA_VERSION.to_string(),
             evidence_fingerprint: fingerprint,
@@ -1093,15 +1796,34 @@ impl<'a> QueueController<'a> {
             findings,
             experiments: oracle.experiments(),
             accounting: oracle.snapshot_accounting(),
+            fidelity,
+            reproduction,
+            reused_evidence: oracle.reused_evidence(),
+            rejected_evidence: oracle.rejected_evidence(),
         })
     }
 }
 
 fn validate_request(request: &QueueDiagnosisRequest) -> Result<()> {
+    if request.schema_version != QUEUE_REQUEST_SCHEMA_VERSION {
+        return Err(FaultlineError::InvalidInput(format!(
+            "unsupported queue manifest schema_version '{}'; this build accepts '{}'",
+            request.schema_version, QUEUE_REQUEST_SCHEMA_VERSION
+        )));
+    }
     if request.checks.is_empty() {
         return Err(FaultlineError::InvalidInput(
             "a queue diagnosis requires at least one check".into(),
         ));
+    }
+    let mut supplied_ids = std::collections::HashSet::new();
+    for observation in &request.supplied_observations {
+        if !supplied_ids.insert(observation.id.clone()) {
+            return Err(FaultlineError::InvalidInput(format!(
+                "duplicate supplied observation id '{}'",
+                observation.id
+            )));
+        }
     }
     let mut entry_ids = std::collections::HashSet::new();
     for entry in &request.entries {
@@ -1274,13 +1996,19 @@ pub fn propose_recovery(report: &QueueDiagnosisReport) -> RecoveryPlan {
     let mut notes = Vec::new();
     match report.status {
         QueueDiagnosisStatus::QueuePasses => {
+            let reason = match &report.reproduction {
+                ReproductionAssessment::NotReproduced { .. } => {
+                    "reconstructed queue head passed every supplied check; the original failure was not reproduced, which does not by itself prove it was transient".to_string()
+                }
+                _ => "all checks already pass on the supplied queue".to_string(),
+            };
             return RecoveryPlan {
                 schema_version: QUEUE_REPORT_SCHEMA_VERSION.to_string(),
                 evidence_fingerprint: report.evidence_fingerprint.clone(),
                 decision: RecoveryPlanDecision::NoAction,
                 quarantined_entries: Vec::new(),
                 kept_entries: kept_default,
-                reasons: vec!["all checks already pass on the supplied queue".into()],
+                reasons: vec![reason],
                 notes: Vec::new(),
             };
         }
@@ -1297,6 +2025,39 @@ pub fn propose_recovery(report: &QueueDiagnosisReport) -> RecoveryPlan {
                 notes,
             };
         }
+    }
+
+    if report.fidelity.status != FidelityStatus::Verified {
+        reasons.push(format!(
+            "reproduction fidelity is {:?}: {}",
+            report.fidelity.status,
+            report.fidelity.reasons.join("; ")
+        ));
+    }
+    if report.policy.require_failure_signature_match
+        && !matches!(
+            report.reproduction,
+            ReproductionAssessment::Reproduced {
+                mechanism_verified: true,
+                ..
+            }
+        )
+    {
+        reasons.push(
+            "policy requires a verified failure-mechanism signature match before acting".into(),
+        );
+    }
+    if matches!(
+        report.reproduction,
+        ReproductionAssessment::Reproduced {
+            mechanism_verified: false,
+            ..
+        }
+    ) {
+        notes.push(
+            "failure mechanism equivalence was not verified (no expected failure signature matched); attribution rests on check outcome only"
+                .into(),
+        );
     }
 
     let mut quarantined = Vec::new();
@@ -1390,6 +2151,7 @@ fn verify_recovery_with_oracle(
     plan: &RecoveryPlan,
     oracle: &Oracle<'_>,
 ) -> Result<RecoveryVerification> {
+    oracle.in_verification.set(true);
     let actual = request.evidence_fingerprint();
     if actual != plan.evidence_fingerprint {
         return Ok(RecoveryVerification::StaleEvidence {

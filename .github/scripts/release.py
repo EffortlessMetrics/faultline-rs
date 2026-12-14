@@ -29,12 +29,15 @@ REPOSITORY = "https://github.com/EffortlessMetrics/faultline-rs"
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 SUPPORTS = {"faultline-app", "faultline-codes", "faultline-git", "faultline-junit",
             "faultline-loader", "faultline-localization", "faultline-ports",
-            "faultline-probe-exec", "faultline-render", "faultline-sarif",
-            "faultline-store", "faultline-surface", "faultline-types"}
+            "faultline-probe-exec", "faultline-queue", "faultline-render",
+            "faultline-sarif", "faultline-store", "faultline-surface",
+            "faultline-types"}
 PUBLISHED = {"faultline-codes", "faultline-types", "faultline-junit",
              "faultline-loader", "faultline-localization"}
 PUBLIC = SUPPORTS | {"faultline-rs"}
-PRIVATE = {"faultline-fixtures", "faultline-qual", "faultline-queue", "xtask"}
+# 0.0.1 predates faultline-queue; its historical plan stays at nine fresh crates.
+LEGACY_PUBLIC = PUBLIC - {"faultline-queue"}
+PRIVATE = {"faultline-fixtures", "faultline-qual", "xtask"}
 LEGACY = {"sha": "a2c59ef1cedfee120762a4e7727b62224e57a8e7",
           "tree": "66deea4bc3e0a490eda8e08f4392dead3f62c177", "tag": "v0.0.1",
           "tag_object": "bd1d904ef84f6f0bc6f2b361de9bc6931bc74fa0"}
@@ -54,6 +57,10 @@ def workspace_version(root):
     return workspace["package"]["version"]
 
 
+def public_for_plan(plan):
+    return LEGACY_PUBLIC if plan["version"] == "0.0.1" else PUBLIC
+
+
 def load_plan(root, version=None):
     if version is None:
         version = workspace_version(root)
@@ -71,7 +78,7 @@ def load_plan(root, version=None):
         assert set(plan["published"]) == PUBLISHED
         assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in plan["published"].values())
         assert len(order) == 9
-        assert set(order) == PUBLIC - PUBLISHED, "unsupported publication selection"
+        assert set(order) == LEGACY_PUBLIC - PUBLISHED, "unsupported publication selection"
     else:
         assert plan["published_source"] is None, "fresh releases have no legacy anchors"
         assert plan["published"] == {}, "fresh releases have no published anchors"
@@ -318,8 +325,9 @@ def inspect_archives(root, source):
     assert set(inventory) == fresh
     assert {p.name for p in canonical.glob("*.crate")} == {f"{name}-{version}.crate" for name in fresh}
     assert {p.name for p in anchors.glob("*.crate")} == {f"{name}-{version}.crate" for name in anchors_published}
+    plan_public = public_for_plan(plan)
     receipts, manifests, locks = {}, {}, {}
-    for name in sorted(PUBLIC):
+    for name in sorted(plan_public):
         original = name in anchors_published
         archive = (anchors if original else canonical) / f"{name}-{version}.crate"
         expected_source = plan["published_source"]["sha"] if original else source
@@ -336,8 +344,8 @@ def inspect_archives(root, source):
     for name, records in locks.items():
         identities = [(p["name"], p["version"], p.get("source")) for p in records]
         assert len(identities) == len(set(identities)), ("duplicate lock package identity", name)
-        assert all(p["name"] not in PRIVATE and (not p["name"].startswith("faultline-") or p["name"] in PUBLIC) for p in records), ("unsupported internal lock package", name)
-        internal = [p for p in records if p["name"] in PUBLIC]
+        assert all(p["name"] not in PRIVATE and (not p["name"].startswith("faultline-") or p["name"] in plan_public) for p in records), ("unsupported internal lock package", name)
+        internal = [p for p in records if p["name"] in plan_public]
         assert len({p["name"] for p in internal}) == len(internal), ("duplicate internal lock name", name)
         own = [p for p in internal if p["name"] == name]
         assert len(own) == 1 and own[0]["version"] == version and "source" not in own[0] and "checksum" not in own[0]

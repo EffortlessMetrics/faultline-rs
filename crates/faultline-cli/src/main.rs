@@ -3,6 +3,10 @@ use faultline_app::FaultlineApp;
 use faultline_codes::{OperatorCode, ProbeKind};
 use faultline_git::GitAdapter;
 use faultline_probe_exec::ExecProbeAdapter;
+use faultline_queue::{
+    QUEUE_REPORT_SCHEMA_VERSION, QueueController, QueueDiagnosisRequest, RecoveryOutcome,
+    RecoveryPlan, RecoveryVerificationArtifact,
+};
 use faultline_render::ReportRenderer;
 use faultline_store::FileRunStore;
 use faultline_types::{
@@ -10,7 +14,7 @@ use faultline_types::{
     MonotonicityCheck, ProbeSpec, RedactionPolicy, RevisionSpec, RunComparison, SearchPolicy,
     ShellKind,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 mod interrupt;
@@ -199,6 +203,39 @@ enum Commands {
         /// Output format
         #[arg(long, default_value_t = BundleFormat::Dir, value_enum)]
         format: BundleFormat,
+    },
+    /// Diagnose a merge-queue failure from a versioned JSON manifest
+    Queue {
+        #[command(subcommand)]
+        command: QueueCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QueueCommands {
+    /// Investigate a failed queue manifest and write a recovery report
+    Diagnose {
+        /// Queue diagnosis manifest JSON (schema_version, base, entries, checks)
+        #[arg(long)]
+        manifest: PathBuf,
+
+        /// Output path for the machine-readable RecoveryReport JSON
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Verify a previously proposed recovery plan against the current queue
+    Verify {
+        /// Queue diagnosis manifest JSON
+        #[arg(long)]
+        manifest: PathBuf,
+
+        /// RecoveryPlan JSON or a RecoveryReport JSON containing a plan
+        #[arg(long)]
+        plan: PathBuf,
+
+        /// Output path for the machine-readable verification artifact JSON
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -450,6 +487,7 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
                 format,
                 &policy,
             ),
+            Commands::Queue { command } => run_queue(cli.repo, command),
         };
     }
 
@@ -597,6 +635,128 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     println!("outcome      {}", format_outcome(&localized.report.outcome));
     let code = exit_code_for_operator_code(outcome_to_operator_code(&localized.report.outcome));
     Ok(code)
+}
+
+fn write_json<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut json = serde_json::to_string_pretty(value)
+        .map_err(|err| FaultlineError::Serde(err.to_string()))?;
+    json.push('\n');
+    std::fs::write(path, json)?;
+    Ok(())
+}
+
+fn load_queue_manifest(
+    path: &Path,
+    repo_override: &Path,
+) -> Result<QueueDiagnosisRequest, Box<dyn std::error::Error>> {
+    let raw = std::fs::read_to_string(path)?;
+    let mut request: QueueDiagnosisRequest = serde_json::from_str(&raw).map_err(|err| {
+        FaultlineError::InvalidInput(format!("invalid queue manifest {}: {err}", path.display()))
+    })?;
+    if repo_override != Path::new(".") {
+        request.repo_root = repo_override.to_path_buf();
+    }
+    Ok(request)
+}
+
+fn load_recovery_plan(path: &Path) -> Result<RecoveryPlan, Box<dyn std::error::Error>> {
+    let raw = std::fs::read_to_string(path)?;
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
+        FaultlineError::InvalidInput(format!("invalid recovery plan {}: {err}", path.display()))
+    })?;
+    let plan_value = value.get("plan").cloned().unwrap_or(value);
+    let plan: RecoveryPlan = serde_json::from_value(plan_value).map_err(|err| {
+        FaultlineError::InvalidInput(format!("invalid recovery plan {}: {err}", path.display()))
+    })?;
+    if plan.schema_version != QUEUE_REPORT_SCHEMA_VERSION {
+        return Err(FaultlineError::InvalidInput(format!(
+            "unsupported recovery plan schema_version '{}'; this build accepts '{}'",
+            plan.schema_version, QUEUE_REPORT_SCHEMA_VERSION
+        ))
+        .into());
+    }
+    Ok(plan)
+}
+
+fn queue_outcome_exit_code(outcome: &RecoveryOutcome) -> i32 {
+    match outcome {
+        RecoveryOutcome::Recovered { .. } => exit_code_for_operator_code(OperatorCode::Success),
+        RecoveryOutcome::Refused { .. }
+        | RecoveryOutcome::StaleEvidence { .. }
+        | RecoveryOutcome::RecoveryFailed { .. } => {
+            exit_code_for_operator_code(OperatorCode::SuspectWindow)
+        }
+        RecoveryOutcome::NoAction { .. } | RecoveryOutcome::DiagnosisInconclusive { .. } => {
+            exit_code_for_operator_code(OperatorCode::Inconclusive)
+        }
+    }
+}
+
+fn queue_verification_exit_code(artifact: &RecoveryVerificationArtifact) -> i32 {
+    match &artifact.verification {
+        faultline_queue::RecoveryVerification::Verified { .. } => {
+            exit_code_for_operator_code(OperatorCode::Success)
+        }
+        faultline_queue::RecoveryVerification::Failed { .. }
+        | faultline_queue::RecoveryVerification::StaleEvidence { .. } => {
+            exit_code_for_operator_code(OperatorCode::SuspectWindow)
+        }
+    }
+}
+
+/// Run `queue diagnose` or `queue verify` without mutating any external queue.
+fn run_queue(
+    repo_override: PathBuf,
+    command: QueueCommands,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    match command {
+        QueueCommands::Diagnose { manifest, output } => {
+            let request = load_queue_manifest(&manifest, &repo_override)?;
+            let git = GitAdapter::new(&request.repo_root)?;
+            let probe = ExecProbeAdapter;
+            let controller = QueueController::new(&git, &git, &probe, &git);
+            let report = controller.recover(&request)?;
+            write_json(&output, &report)?;
+            println!("schema       {}", report.schema_version);
+            println!("fingerprint  {}", report.diagnosis.evidence_fingerprint);
+            println!("status       {:?}", report.diagnosis.status);
+            println!("plan         {:?}", report.plan.decision);
+            println!("outcome      {:?}", report.outcome);
+            println!("probes       {}", report.accounting.predicate_executions);
+            println!(
+                "reused       {} supplied, {} cache",
+                report.accounting.reused_observations, report.accounting.cache_reuses
+            );
+            println!("output       {}", output.display());
+            Ok(queue_outcome_exit_code(&report.outcome))
+        }
+        QueueCommands::Verify {
+            manifest,
+            plan,
+            output,
+        } => {
+            let request = load_queue_manifest(&manifest, &repo_override)?;
+            let plan = load_recovery_plan(&plan)?;
+            let git = GitAdapter::new(&request.repo_root)?;
+            let probe = ExecProbeAdapter;
+            let controller = QueueController::new(&git, &git, &probe, &git);
+            let artifact = controller.verify_recovery_artifact(&request, &plan)?;
+            write_json(&output, &artifact)?;
+            println!("schema       {}", artifact.schema_version);
+            println!("fingerprint  {}", artifact.current_evidence_fingerprint);
+            println!("verification {:?}", artifact.verification);
+            println!("output       {}", output.display());
+            Ok(queue_verification_exit_code(&artifact))
+        }
+    }
 }
 
 /// Run the `reproduce` subcommand.

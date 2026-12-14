@@ -192,10 +192,14 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertEqual(current["tag"], "faultline-rs-v0.1.0")
         self.assertIsNone(current["published_source"])
         self.assertEqual(current["published"], {})
-        self.assertEqual(set(current["publish_order"]), PUBLIC)
-        self.assertEqual(len(current["publish_order"]), len(PUBLIC))
+        self.assertEqual(set(current["publish_order"]), release.PUBLIC)
+        self.assertEqual(len(current["publish_order"]), len(release.PUBLIC))
+        self.assertLess(
+            current["publish_order"].index("faultline-queue"),
+            current["publish_order"].index("faultline-rs"),
+        )
         packages = release.workspace_packages(HELPER.parents[2], current)
-        self.assertEqual(set(packages), PUBLIC | release.PRIVATE)
+        self.assertEqual(set(packages), release.PUBLIC | release.PRIVATE)
 
     def test_plan_rejects_wrong_inventory_duplicate_order_and_duplicate_json_fields(self):
         for mutate in [lambda p: p["publish_order"].append("faultline-fixtures"),

@@ -54,17 +54,30 @@ Supporting flags:
 
 ## Run mode flags
 
-These flags are mutually exclusive. The current CLI uses cached observations
-for all three modes. `--force` and `--fresh` are accepted and validated, but do
-not currently request fresh checks:
+These flags are mutually exclusive:
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--resume` | bool | `false` | Explicitly resume from cached observations (default behavior) |
-| `--force` | bool | `false` | Currently does not clear cached observations or force re-probing |
-| `--fresh` | bool | `false` | Currently does not delete the run directory or start a fresh run |
+| `--force` | bool | `false` | Invalidate cached observations and re-probe the sequence |
+| `--fresh` | bool | `false` | Delete the run directory and start a fresh run |
 
 If none of these are specified, faultline resumes from cached observations by default.
+
+## Queue subcommands
+
+`faultline-rs queue` exposes the merge-queue diagnosis and recovery-plan
+contract without requiring Rust code:
+
+| Command | Purpose |
+|---------|---------|
+| `queue diagnose --manifest <PATH> --output <PATH>` | Diagnose a versioned queue manifest, propose a recovery plan, and verify a reconstructed queue when proposed; writes a `RecoveryReport` JSON. |
+| `queue verify --manifest <PATH> --plan <PATH> --output <PATH>` | Re-check evidence freshness and verify a previously proposed plan; accepts a `RecoveryPlan` or a `RecoveryReport` containing one; writes a `RecoveryVerificationArtifact` JSON. |
+
+`--repo <PATH>` before the subcommand overrides the manifest's `repo_root` when
+needed. Exit codes: `0` verified recovery/plan, `1` refused/failed/stale/not
+recovered, `3` no action or inconclusive, `2` execution error, `4` invalid
+manifest/plan/arguments. Faultline never mutates a queue or merges a PR.
 
 ## Examples
 

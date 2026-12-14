@@ -197,6 +197,16 @@ covered_by = ["cargo xtask generate-schema"]
 generated_by = "cargo xtask generate-schema"
 
 [[allow]]
+glob = "schemas/queue-*.schema.json"
+kind = "generated_metadata"
+owner = "faultline-queue"
+surface = "schema"
+classification = "generated"
+reason = "JSON Schemas generated from queue diagnosis, recovery, and verification contracts via xtask."
+covered_by = ["cargo xtask generate-schema"]
+generated_by = "cargo xtask generate-schema"
+
+[[allow]]
 glob = "schemas/badges/*.schema.json"
 kind = "verification_contract"
 owner = "verification/ripr"

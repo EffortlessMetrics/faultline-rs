@@ -19,43 +19,72 @@ fn workspace_root() -> Result<PathBuf> {
     }
 }
 
-fn schema_path() -> Result<PathBuf> {
-    Ok(workspace_root()?
-        .join("schemas")
-        .join("analysis-report.schema.json"))
-}
-
 fn generate_schema_json() -> Result<String> {
     let schema = schemars::schema_for!(faultline_types::AnalysisReport);
     let json = serde_json::to_string_pretty(&schema)?;
     Ok(json)
 }
 
-/// Generate the JSON Schema for `AnalysisReport` and write it to
-/// `schemas/analysis-report.schema.json` relative to the workspace root.
-/// Creates the `schemas/` directory if it doesn't exist.
-pub fn generate_schema() -> Result<()> {
-    let path = schema_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+fn queue_schemas() -> Result<Vec<(&'static str, String)>> {
+    let request = schemars::schema_for!(faultline_queue::QueueDiagnosisRequest);
+    let report = schemars::schema_for!(faultline_queue::RecoveryReport);
+    let verification = schemars::schema_for!(faultline_queue::RecoveryVerificationArtifact);
+    Ok(vec![
+        (
+            "queue-diagnosis-request.schema.json",
+            serde_json::to_string_pretty(&request)?,
+        ),
+        (
+            "queue-recovery-report.schema.json",
+            serde_json::to_string_pretty(&report)?,
+        ),
+        (
+            "queue-recovery-verification.schema.json",
+            serde_json::to_string_pretty(&verification)?,
+        ),
+    ])
+}
+
+fn all_schemas() -> Result<Vec<(PathBuf, String)>> {
+    let root = workspace_root()?;
+    let schemas = root.join("schemas");
+    let mut result = vec![(
+        schemas.join("analysis-report.schema.json"),
+        generate_schema_json()?,
+    )];
+    for (name, json) in queue_schemas()? {
+        result.push((schemas.join(name), json));
     }
-    let json = generate_schema_json()?;
-    std::fs::write(&path, &json)
-        .with_context(|| format!("failed to write schema to {}", path.display()))?;
-    println!("wrote {}", path.display());
+    Ok(result)
+}
+
+/// Generate the JSON Schemas for analysis and queue artifacts and write them
+/// under `schemas/` relative to the workspace root.
+pub fn generate_schema() -> Result<()> {
+    for (path, json) in all_schemas()? {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create directory {}", parent.display()))?;
+        }
+        std::fs::write(&path, &json)
+            .with_context(|| format!("failed to write schema to {}", path.display()))?;
+        println!("wrote {}", path.display());
+    }
     Ok(())
 }
 
-/// Compare the on-disk schema file against a freshly generated schema.
-/// Fails with "schema drift detected" if they differ.
+/// Compare the on-disk schema files against freshly generated schemas.
+/// Fails with "schema drift detected" if any differ.
 pub fn check_schema() -> Result<()> {
-    let path = schema_path()?;
-    let current = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed to read schema at {}", path.display()))?;
-    let expected = generate_schema_json()?;
-    if current != expected {
-        anyhow::bail!("schema drift detected: regenerate schemas/analysis-report.schema.json");
+    for (path, expected) in all_schemas()? {
+        let current = std::fs::read_to_string(&path)
+            .with_context(|| format!("failed to read schema at {}", path.display()))?;
+        if current != expected {
+            anyhow::bail!(
+                "schema drift detected: regenerate {} with `cargo xtask generate-schema`",
+                path.display()
+            );
+        }
     }
     Ok(())
 }

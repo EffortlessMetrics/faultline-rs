@@ -8,8 +8,8 @@ Status vocabulary (a scenario advances only when its evidence does):
 
 - **planned** — scenario named, no executable test yet.
 - **implemented** — test exists and passes on the authoring platform.
-- integrated — passes on Windows and Linux (WSL) against live
-  probes, and the harness proves the intended probes actually executed.
+- **verified** — passes on Windows and Linux (WSL) against live probes, and
+  the harness proves the intended probes actually executed.
 - **reviewed** — independent review round completed with findings resolved.
 - **integrated** — merged to `main`.
 
@@ -60,7 +60,7 @@ topology it covers and its known limits.
 | Cancellation and interruption | integrated (Linux, #107) | `scale_economics.rs::cancellation_stops_a_running_probe_promptly`; resumption after simulated interruption qualified cross-platform |
 | Resumption / observation reuse | integrated (#107) | `scale_economics.rs::cold_warm_resume_and_forced_invalidation_reuse_observations`, `interrupted_investigation_resumes_from_cached_observations`; queue findings report `cache_reuses` |
 | Concurrent investigations | integrated (#107) | `scale_economics.rs::concurrent_investigations_against_the_same_repo_do_not_interfere`; scratch worktree owner markers prevent cross-run cleanup |
-| Resource budget enforcement | planned (#107) | — | Unix output accumulation is still uncapped (#101) |
+| Resource budget enforcement | integrated (#101, #107, #115) | `preview_marks_dropped_output_even_at_exact_cap`, `reader_thread_budget_rejects_excess_and_releases_slots`, `unix.rs::pipe_accumulation_is_capped_and_marks_dropped` | Unix and Windows cap each stream at 64 KiB with a dropped marker; detached reader threads are bounded campaign-wide at 32 with an explicit resource error and RAII slot release |
 | Escaped descendants (`setsid`) | documented limitation | `docs/follow-up-issues.md` §2 | Needs cgroup v2 or a PID namespace |
 
 ## Git and merge-queue topology

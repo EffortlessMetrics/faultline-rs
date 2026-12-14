@@ -161,7 +161,15 @@ class SyntheticRelease:
             (source / "Cargo.toml").write_bytes(self.manifests[name])
             (source / "src").mkdir(exist_ok=True)
             (source / ("src/main.rs" if name == "faultline-rs" else "src/lib.rs")).write_bytes(b"// Generated fixture only\n")
-        for name in ("faultline-fixtures", "faultline-qual", "faultline-queue", "xtask"):
+        # faultline-queue is public in the current workspace; historical 0.0.1
+        # archives never included it, so give it a valid public manifest but no
+        # archived crate in this synthetic 0.0.1 workspace.
+        queue_source = root / "crates/faultline-queue"
+        queue_source.mkdir(parents=True, exist_ok=True)
+        (queue_source / "Cargo.toml").write_bytes(self.manifest("faultline-queue"))
+        (queue_source / "src").mkdir(exist_ok=True)
+        (queue_source / "src/lib.rs").write_bytes(b"// Generated fixture only\n")
+        for name in ("faultline-fixtures", "faultline-qual", "xtask"):
             source = root / "crates" / name
             source.mkdir(parents=True, exist_ok=True)
             (source / "Cargo.toml").write_text('[package]\nname = "' + name + '"\nversion = "0.0.1"\npublish = false\n')

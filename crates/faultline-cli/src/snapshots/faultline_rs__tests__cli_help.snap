@@ -1,5 +1,6 @@
 ---
 source: crates/faultline-cli/src/main.rs
+assertion_line: 1425
 expression: help
 ---
 Local-first regression localization for Git repos
@@ -12,6 +13,7 @@ Commands:
   export-markdown  Export a Markdown dossier from a completed run
   inspect-run      Explain the layout of a completed run directory
   bundle           Package shareable artifacts from a run into a directory or archive
+  queue            Diagnose a merge-queue failure from a versioned JSON manifest
   help             Print this message or the help of the given subcommand(s)
 
 Options:
