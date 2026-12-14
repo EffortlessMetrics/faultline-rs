@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use faultline_ports::{CheckoutPort, HistoryPort, QueueIntegrationPort};
 use faultline_types::{
-    ChangeStatus, CheckedOutRevision, CommitId, FaultlineError, HistoryMode, PathChange,
-    QueueEntry, Result, RevisionSequence, RevisionSpec,
+    ChangeStatus, CheckedOutRevision, CommitId, FaultlineError, HistoryMode, IntegrationStrategy,
+    PathChange, QueueEntry, Result, RevisionSequence, RevisionSpec,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -646,44 +646,156 @@ impl HistoryPort for GitAdapter {
     }
 }
 
+impl GitAdapter {
+    fn merge_tree(
+        &self,
+        left: &CommitId,
+        right: &CommitId,
+        merge_base: Option<&CommitId>,
+        label: &str,
+        state: &CommitId,
+    ) -> Result<String> {
+        let mut args = vec![OsString::from("merge-tree"), OsString::from("--write-tree")];
+        if let Some(base) = merge_base {
+            args.push(OsString::from(format!("--merge-base={}", base.0)));
+        }
+        args.push(OsString::from(left.0.clone()));
+        args.push(OsString::from(right.0.clone()));
+        let tree = self.git_deterministic(args).map_err(|err| {
+            FaultlineError::Integration(format!(
+                "entry '{label}' cannot be integrated onto queue state {}: {err}",
+                state.0
+            ))
+        })?;
+        let tree = tree.lines().next().unwrap_or_default().trim().to_string();
+        if tree.is_empty() {
+            return Err(FaultlineError::Integration(format!(
+                "entry '{label}' produced no merged tree"
+            )));
+        }
+        Ok(tree)
+    }
+
+    fn commit_state(&self, tree: &str, parents: &[CommitId], message: String) -> Result<CommitId> {
+        let mut args = vec![OsString::from("commit-tree"), OsString::from(tree)];
+        for parent in parents {
+            args.push(OsString::from("-p"));
+            args.push(OsString::from(parent.0.clone()));
+        }
+        args.push(OsString::from("-m"));
+        args.push(OsString::from(message));
+        Ok(CommitId(self.git_deterministic(args)?))
+    }
+
+    fn commit_range(&self, base: &CommitId, head: &CommitId) -> Result<Vec<CommitId>> {
+        let merge_base = self.git_deterministic(vec![
+            OsString::from("merge-base"),
+            OsString::from(base.0.clone()),
+            OsString::from(head.0.clone()),
+        ])?;
+        let output = self.git_deterministic(vec![
+            OsString::from("rev-list"),
+            OsString::from("--reverse"),
+            OsString::from("--first-parent"),
+            OsString::from(format!("{merge_base}..{}", head.0)),
+        ])?;
+        Ok(output
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| CommitId(line.trim().to_string()))
+            .collect())
+    }
+}
+
 impl QueueIntegrationPort for GitAdapter {
     fn integrate(&self, base: &CommitId, entries: &[QueueEntry]) -> Result<Vec<CommitId>> {
+        self.integrate_with_strategy(base, entries, IntegrationStrategy::Squash)
+    }
+
+    fn integrate_with_strategy(
+        &self,
+        base: &CommitId,
+        entries: &[QueueEntry],
+        strategy: IntegrationStrategy,
+    ) -> Result<Vec<CommitId>> {
         let mut parent = base.clone();
         let mut states = Vec::with_capacity(entries.len());
         for entry in entries {
-            let tree = self
-                .git_deterministic(vec![
-                    OsString::from("merge-tree"),
-                    OsString::from("--write-tree"),
-                    OsString::from(parent.0.clone()),
-                    OsString::from(entry.head.0.clone()),
-                ])
-                .map_err(|err| {
-                    FaultlineError::Integration(format!(
-                        "entry '{}' cannot be integrated onto queue state {}: {}",
-                        entry.id, parent.0, err
-                    ))
-                })?;
-            let tree = tree.lines().next().unwrap_or_default().trim().to_string();
-            if tree.is_empty() {
-                return Err(FaultlineError::Integration(format!(
-                    "entry '{}' produced no merged tree",
-                    entry.id
-                )));
+            match strategy {
+                IntegrationStrategy::Squash => {
+                    let tree = self.merge_tree(&parent, &entry.head, None, &entry.id, &parent)?;
+                    let commit = self.commit_state(
+                        &tree,
+                        &[parent.clone()],
+                        format!("faultline queue: {}", entry.id),
+                    )?;
+                    states.push(commit.clone());
+                    parent = commit;
+                }
+                IntegrationStrategy::Merge => {
+                    let tree = self.merge_tree(&parent, &entry.head, None, &entry.id, &parent)?;
+                    let commit = self.commit_state(
+                        &tree,
+                        &[parent.clone(), entry.head.clone()],
+                        format!("faultline queue: {} (merge)", entry.id),
+                    )?;
+                    states.push(commit.clone());
+                    parent = commit;
+                }
+                IntegrationStrategy::Rebase => {
+                    let commits = self.commit_range(base, &entry.head)?;
+                    if commits.is_empty() {
+                        let tree =
+                            self.merge_tree(&parent, &entry.head, None, &entry.id, &parent)?;
+                        let commit = self.commit_state(
+                            &tree,
+                            &[parent.clone()],
+                            format!("faultline queue: {} (rebase)", entry.id),
+                        )?;
+                        states.push(commit.clone());
+                        parent = commit;
+                        continue;
+                    }
+                    for commit in &commits {
+                        let parent_of_commit = self.git_deterministic(vec![
+                            OsString::from("rev-parse"),
+                            OsString::from(format!("{}^{{commit}}", commit.0)),
+                        ])?;
+                        let parent_commit = CommitId(parent_of_commit);
+                        let merge_base = self.git_deterministic(vec![
+                            OsString::from("rev-parse"),
+                            OsString::from(format!("{}^1", parent_commit.0)),
+                        ])?;
+                        let merge_base = CommitId(merge_base);
+                        let tree = self.merge_tree(
+                            &parent,
+                            &parent_commit,
+                            Some(&merge_base),
+                            &entry.id,
+                            &parent,
+                        )?;
+                        let rebased = self.commit_state(
+                            &tree,
+                            &[parent.clone()],
+                            format!("faultline queue: {} (rebase {})", entry.id, commit.0),
+                        )?;
+                        parent = rebased;
+                    }
+                    states.push(parent.clone());
+                }
             }
-            let commit = self.git_deterministic(vec![
-                OsString::from("commit-tree"),
-                OsString::from(tree),
-                OsString::from("-p"),
-                OsString::from(parent.0.clone()),
-                OsString::from("-m"),
-                OsString::from(format!("faultline queue: {}", entry.id)),
-            ])?;
-            let commit = CommitId(commit);
-            states.push(commit.clone());
-            parent = commit;
         }
         Ok(states)
+    }
+
+    fn tree_id(&self, commit: &CommitId) -> Result<CommitId> {
+        let tree = self.git_output(vec![
+            OsString::from("rev-parse"),
+            OsString::from("--verify"),
+            OsString::from("--end-of-options"),
+            OsString::from(format!("{}^{{tree}}", commit.0)),
+        ])?;
+        Ok(CommitId(tree))
     }
 }
 
@@ -1817,6 +1929,75 @@ mod codeowners_integration_tests {
         let result = adapter.blame_frequency(&paths)?;
 
         assert_eq!(result.get("nonexistent.txt"), Some(&None));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod merge_queue_integration_tests {
+    use super::test_support::{TestResult, git_cmd};
+    use super::*;
+    use faultline_fixtures::{MergeQueueFixtureBuilder, MergeQueuePr};
+    use faultline_ports::QueueIntegrationPort;
+
+    #[test]
+    fn integration_strategies_share_trees_but_preserve_topology() -> TestResult {
+        let fixture = MergeQueueFixtureBuilder::new()
+            .pr(MergeQueuePr::new("pr-a")
+                .write("first", "a.txt", "a1\n")
+                .write("second", "b.txt", "b1\n"))
+            .pr(MergeQueuePr::new("pr-b").write("third", "c.txt", "c1\n"))
+            .build()
+            .map_err(|err| std::io::Error::other(err))?;
+        let adapter = GitAdapter::new(fixture.dir.path())?;
+
+        let squash = adapter.integrate_with_strategy(
+            &fixture.base,
+            &fixture.entries,
+            IntegrationStrategy::Squash,
+        )?;
+        let merge = adapter.integrate_with_strategy(
+            &fixture.base,
+            &fixture.entries,
+            IntegrationStrategy::Merge,
+        )?;
+        let rebase = adapter.integrate_with_strategy(
+            &fixture.base,
+            &fixture.entries,
+            IntegrationStrategy::Rebase,
+        )?;
+        assert_eq!(squash.len(), 2);
+        assert_eq!(merge.len(), 2);
+        assert_eq!(rebase.len(), 2);
+
+        let squash_head = squash.last().ok_or("squash head")?;
+        let merge_head = merge.last().ok_or("merge head")?;
+        let rebase_head = rebase.last().ok_or("rebase head")?;
+        let squash_tree = adapter.tree_id(squash_head)?;
+        assert_eq!(squash_tree, adapter.tree_id(merge_head)?);
+        assert_eq!(squash_tree, adapter.tree_id(rebase_head)?);
+
+        let merge_parents = git_cmd(
+            fixture.dir.path(),
+            &["rev-list", "--parents", "-n", "1", &merge_head.0],
+        )?;
+        assert_eq!(
+            merge_parents.split_whitespace().count(),
+            3,
+            "merge head must have two parents"
+        );
+        let rebase_count = git_cmd(
+            fixture.dir.path(),
+            &[
+                "rev-list",
+                "--count",
+                &format!("{}..{}", fixture.base.0, rebase_head.0),
+            ],
+        )?;
+        assert_eq!(
+            rebase_count, "3",
+            "multi-commit PR adds two linear commits under rebase, not one squash commit"
+        );
         Ok(())
     }
 }

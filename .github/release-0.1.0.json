@@ -12,6 +12,7 @@
     "faultline-surface",
     "faultline-ports",
     "faultline-app",
+    "faultline-queue",
     "faultline-git",
     "faultline-probe-exec",
     "faultline-store",

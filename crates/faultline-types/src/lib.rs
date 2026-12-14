@@ -371,6 +371,27 @@ pub struct QueueEntry {
     pub head: CommitId,
 }
 
+/// How an ordered queue should be materialized as cumulative Git states.
+///
+/// The reconstructed tree must be compared with the actual failed merge-group
+/// commit before attribution is authoritative. Different strategies preserve
+/// different Git history even when they produce the same tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationStrategy {
+    /// One cumulative single-parent commit per queue entry whose tree is the
+    /// three-way merge of the previous state with the entry head (GitHub merge
+    /// queue squash-style representation).
+    #[default]
+    Squash,
+    /// Cumulative two-parent merge commits (`parent`, `entry.head`), matching
+    /// merge-commit queue topology.
+    Merge,
+    /// Replay each PR commit as a linear commit onto the cumulative state,
+    /// matching rebase-merge topology (multi-commit PRs stay multi-commit).
+    Rebase,
+}
+
 /// An observed reconstructed state used as causal evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExperimentEvidence {

@@ -55,6 +55,32 @@ fn default_policy() -> QueueDiagnosisPolicy {
         max_total_probes: Some(160),
         max_diagnosis_rounds: 16,
         require_verified_boundary: false,
+        require_reproduction_fidelity: true,
+        require_failure_signature_match: false,
+    }
+}
+
+fn expected_failed_head(fixture: &MergeQueueFixture) -> Option<faultline_types::CommitId> {
+    let git = match GitAdapter::new(fixture.dir.path()) {
+        Ok(git) => git,
+        Err(err) => {
+            assert!(
+                false,
+                "git adapter must initialize for expected head: {err:?}"
+            );
+            std::process::exit(1);
+        }
+    };
+    match faultline_ports::QueueIntegrationPort::integrate(&git, &fixture.base, &fixture.entries) {
+        Ok(states) => Some(
+            states
+                .last()
+                .cloned()
+                .unwrap_or_else(|| fixture.base.clone()),
+        ),
+        // Conflicting queues have no materializable full head; diagnosis
+        // still reports UnapplicableChange explicitly.
+        Err(_) => None,
     }
 }
 
@@ -64,11 +90,18 @@ fn request(
     policy: QueueDiagnosisPolicy,
 ) -> QueueDiagnosisRequest {
     QueueDiagnosisRequest {
+        schema_version: faultline_queue::QUEUE_REQUEST_SCHEMA_VERSION.to_string(),
         repo_root: fixture.dir.path().to_path_buf(),
         base: fixture.base.clone(),
         entries: fixture.entries.clone(),
         checks,
         policy,
+        expected_failed_commit: expected_failed_head(fixture),
+        integration_strategy: Default::default(),
+        repository_identity: None,
+        environment_fingerprint: None,
+        queue_generation: None,
+        supplied_observations: Vec::new(),
     }
 }
 
@@ -175,6 +208,7 @@ fn single_bad_pr_recovers_with_verified_reconstructed_queue() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let req = request(&fixture, checks, default_policy());
     let (report, executions, elapsed, artifact_dir) = run_recovery(&fixture, &req);
@@ -249,6 +283,7 @@ fn two_independent_bad_prs_are_both_isolated_and_recovered() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let req = request(&fixture, checks, default_policy());
     let (report, executions, elapsed, _artifact) = run_recovery(&fixture, &req);
@@ -309,6 +344,7 @@ fn interaction_between_individually_passing_prs_is_identified() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_all_markers_script(shell, &names)),
+        expected_failure_signature: None,
     }];
     let req = request(&fixture, checks, default_policy());
     let (report, executions, elapsed, _artifact) = run_recovery(&fixture, &req);
@@ -408,6 +444,7 @@ fn repaired_regression_and_later_fault_are_both_isolated() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let req = request(&fixture, checks, default_policy());
     let (report, executions, _elapsed, _artifact) = run_recovery(&fixture, &req);
@@ -465,10 +502,12 @@ fn multiple_checks_and_multi_commit_prs_are_diagnosed_and_verified() {
         faultline_queue::NamedCheck {
             id: "check-a".into(),
             probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-a-")),
+            expected_failure_signature: None,
         },
         faultline_queue::NamedCheck {
             id: "check-b".into(),
             probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-b-")),
+            expected_failure_signature: None,
         },
     ];
     let req = request(&fixture, checks, default_policy());
@@ -509,6 +548,7 @@ fn stale_evidence_and_unverified_policy_refuse_recovery() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let mut policy = default_policy();
     policy.require_verified_boundary = true;
@@ -578,6 +618,7 @@ fn budget_exhaustion_and_unapplicable_change_stay_honest() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let mut policy = default_policy();
     policy.max_total_probes = Some(3);
@@ -611,6 +652,7 @@ fn budget_exhaustion_and_unapplicable_change_stay_honest() {
     let conflict_checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let conflict_req = request(&conflicting, conflict_checks, default_policy());
     let (conflict_report, _executions, _elapsed, _artifact) =
@@ -642,6 +684,7 @@ fn failed_recovery_verification_is_not_reported_as_recovered() {
     let checks = vec![faultline_queue::NamedCheck {
         id: "ci".into(),
         probe: shell_probe(shell, fail_if_any_marker_script(shell, "fail-")),
+        expected_failure_signature: None,
     }];
     let req = request(&fixture, checks, default_policy());
     let git = match GitAdapter::new(fixture.dir.path()) {

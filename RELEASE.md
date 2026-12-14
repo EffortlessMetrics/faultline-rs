@@ -108,8 +108,10 @@ remaining packages:
 8. `faultline-sarif`
 9. `faultline-rs`
 
-All remain at `0.0.1`. `faultline-fixtures` and `xtask` are private and must never
-be published. Do not rebuild the five occupied versions and relabel them as
+All remain at `0.0.1`. `faultline-fixtures`, `faultline-qual`, and `xtask` are
+private and must never be published. Starting with the fresh `0.1.0` plan,
+`faultline-queue` is public and published with the CLI so `faultline-rs` can
+expose `queue diagnose` and `queue verify`. Do not rebuild the five occupied versions and relabel them as
 corrected-source archives. Their embedded README describes the earlier source;
 changing an occupied crate's landing copy requires a new version.
 

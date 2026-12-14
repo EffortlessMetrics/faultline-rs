@@ -8,14 +8,14 @@ authors.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 readme.workspace = true
-description = "Reference merge-queue diagnosis and recovery controller for faultline"
-publish = false
+description = "Merge-queue diagnosis, recovery planning, and verification controller for faultline"
 
 [dependencies]
 faultline-app = { path = "../faultline-app", version = "0.1.0" }
 faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
 faultline-ports = { path = "../faultline-ports", version = "0.1.0" }
 faultline-types = { path = "../faultline-types", version = "0.1.0" }
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

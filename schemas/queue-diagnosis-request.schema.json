@@ -1,0 +1,489 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "QueueDiagnosisRequest",
+  "type": "object",
+  "required": [
+    "base",
+    "checks",
+    "entries",
+    "policy"
+  ],
+  "properties": {
+    "base": {
+      "description": "Known-good baseline commit the queue starts from.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/CommitId"
+        }
+      ]
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/NamedCheck"
+      }
+    },
+    "entries": {
+      "description": "Ordered queue entries; order is part of the queue identity.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/QueueEntry"
+      }
+    },
+    "environment_fingerprint": {
+      "description": "Toolchain/OS/run-environment identity for supplied observations.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_failed_commit": {
+      "description": "Actual failed merge-group/queue commit from CI. Required for authoritative attribution under the default policy.",
+      "default": null,
+      "anyOf": [
+        {
+          "$ref": "#/definitions/CommitId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "integration_strategy": {
+      "description": "Representation to materialize for the queue.",
+      "default": "squash",
+      "allOf": [
+        {
+          "$ref": "#/definitions/IntegrationStrategy"
+        }
+      ]
+    },
+    "policy": {
+      "$ref": "#/definitions/QueueDiagnosisPolicy"
+    },
+    "queue_generation": {
+      "description": "External queue generation/composition identity for stale-generation detection and deduplication.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "repo_root": {
+      "default": ".",
+      "type": "string"
+    },
+    "repository_identity": {
+      "description": "Repository identity (for example `github.com/org/repo`). Required to accept supplied CI observations.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "default": "0.1.0",
+      "type": "string"
+    },
+    "supplied_observations": {
+      "description": "Prior CI observations available for reuse after identity validation.",
+      "default": [],
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/SuppliedObservation"
+      }
+    }
+  },
+  "definitions": {
+    "CommitId": {
+      "type": "string"
+    },
+    "FlakePolicy": {
+      "type": "object",
+      "required": [
+        "retries",
+        "stability_threshold"
+      ],
+      "properties": {
+        "retries": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "stability_threshold": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "IntegrationStrategy": {
+      "description": "How an ordered queue should be materialized as cumulative Git states.\n\nThe reconstructed tree must be compared with the actual failed merge-group commit before attribution is authoritative. Different strategies preserve different Git history even when they produce the same tree.",
+      "oneOf": [
+        {
+          "description": "One cumulative single-parent commit per queue entry whose tree is the three-way merge of the previous state with the entry head (GitHub merge queue squash-style representation).",
+          "type": "string",
+          "enum": [
+            "squash"
+          ]
+        },
+        {
+          "description": "Cumulative two-parent merge commits (`parent`, `entry.head`), matching merge-commit queue topology.",
+          "type": "string",
+          "enum": [
+            "merge"
+          ]
+        },
+        {
+          "description": "Replay each PR commit as a linear commit onto the cumulative state, matching rebase-merge topology (multi-commit PRs stay multi-commit).",
+          "type": "string",
+          "enum": [
+            "rebase"
+          ]
+        }
+      ]
+    },
+    "MonotonicityCheck": {
+      "description": "How much non-monotonic verification to run after the cheap prefix search.\n\nThe default is [`Self::Off`]: a plain run reports only the adjacent transition it observed and states how many revisions remain unexamined. Enabling verification spends extra probes looking for a contradiction (typically a pass after a fail, i.e. a repair). Finding one establishes observed non-monotonic behavior; failing to find one within a bounded sample does **not** establish its absence. Only scanning every revision can exclude an unexamined interval for this predicate.",
+      "oneOf": [
+        {
+          "description": "Do not probe beyond the primary boundary search.",
+          "type": "string",
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "description": "Probe at most this many previously unobserved revisions, using midpoint selection within the unobserved tail. Stop early when a contradiction is observed. Remaining revisions stay unexamined.",
+          "type": "object",
+          "required": [
+            "sample"
+          ],
+          "properties": {
+            "sample": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Stop early only if a contradiction is observed. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
+          "type": "string",
+          "enum": [
+            "exhaustive"
+          ]
+        }
+      ]
+    },
+    "NamedCheck": {
+      "type": "object",
+      "required": [
+        "id",
+        "probe"
+      ],
+      "properties": {
+        "expected_failure_signature": {
+          "description": "Optional literal substring expected in a failing probe's output (or in a supplied failing observation's `failure_signature`) to establish that the investigated failure mechanism was reproduced.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "probe": {
+          "$ref": "#/definitions/ProbeSpec"
+        }
+      }
+    },
+    "ObservationClass": {
+      "type": "string",
+      "enum": [
+        "Pass",
+        "Fail",
+        "Skip",
+        "Indeterminate"
+      ]
+    },
+    "ProbeKind": {
+      "type": "string",
+      "enum": [
+        "Build",
+        "Test",
+        "Lint",
+        "PerfThreshold",
+        "Custom"
+      ]
+    },
+    "ProbeSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Exec"
+          ],
+          "properties": {
+            "Exec": {
+              "type": "object",
+              "required": [
+                "args",
+                "env",
+                "kind",
+                "program",
+                "timeout_seconds"
+              ],
+              "properties": {
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "env": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "maxItems": 2,
+                    "minItems": 2
+                  }
+                },
+                "kind": {
+                  "$ref": "#/definitions/ProbeKind"
+                },
+                "program": {
+                  "type": "string"
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Shell"
+          ],
+          "properties": {
+            "Shell": {
+              "type": "object",
+              "required": [
+                "kind",
+                "script",
+                "shell",
+                "timeout_seconds"
+              ],
+              "properties": {
+                "env": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "maxItems": 2,
+                    "minItems": 2
+                  }
+                },
+                "kind": {
+                  "$ref": "#/definitions/ProbeKind"
+                },
+                "script": {
+                  "type": "string"
+                },
+                "shell": {
+                  "$ref": "#/definitions/ShellKind"
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "QueueDiagnosisPolicy": {
+      "type": "object",
+      "required": [
+        "max_diagnosis_rounds",
+        "max_subset_experiments",
+        "search"
+      ],
+      "properties": {
+        "max_diagnosis_rounds": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_subset_experiments": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_total_probes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "require_failure_signature_match": {
+          "description": "When true, a check with an `expected_failure_signature` that cannot be matched is refused instead of merely reporting mechanism uncertainty.",
+          "default": false,
+          "type": "boolean"
+        },
+        "require_reproduction_fidelity": {
+          "description": "When true (default), authoritative attribution requires the reconstructed full queue tree to match the supplied failed merge-group commit when one is provided, and refuses when none is provided.",
+          "default": true,
+          "type": "boolean"
+        },
+        "require_verified_boundary": {
+          "description": "When true, a recovery plan is refused if an attribution rests only on an `observed_adjacent` boundary. Sampling or exhaustive verification is required before acting.",
+          "default": false,
+          "type": "boolean"
+        },
+        "search": {
+          "$ref": "#/definitions/SearchPolicy"
+        }
+      }
+    },
+    "QueueEntry": {
+      "description": "One ordered merge-queue entry: an external identity (usually a PR id) and the commit whose tree represents the change to integrate.",
+      "type": "object",
+      "required": [
+        "head",
+        "id"
+      ],
+      "properties": {
+        "head": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "SearchPolicy": {
+      "type": "object",
+      "required": [
+        "max_probes"
+      ],
+      "properties": {
+        "flake_policy": {
+          "default": {
+            "retries": 0,
+            "stability_threshold": 1.0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FlakePolicy"
+            }
+          ]
+        },
+        "max_probes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "monotonicity": {
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MonotonicityCheck"
+            }
+          ]
+        }
+      }
+    },
+    "ShellKind": {
+      "type": "string",
+      "enum": [
+        "Default",
+        "PosixSh",
+        "Cmd",
+        "PowerShell"
+      ]
+    },
+    "SuppliedObservation": {
+      "description": "Prior CI evidence that may be reused instead of executing an equivalent predicate again. Every material identity dimension is explicit so a different repository, tree, check definition, or environment cannot silently stand in for the observation being investigated.",
+      "type": "object",
+      "required": [
+        "check_fingerprint",
+        "check_id",
+        "class",
+        "commit",
+        "environment_fingerprint",
+        "id",
+        "repository",
+        "source",
+        "tree"
+      ],
+      "properties": {
+        "check_fingerprint": {
+          "type": "string"
+        },
+        "check_id": {
+          "type": "string"
+        },
+        "class": {
+          "$ref": "#/definitions/ObservationClass"
+        },
+        "commit": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "environment_fingerprint": {
+          "type": "string"
+        },
+        "failure_signature": {
+          "description": "Observed failure signature for failing observations. Must be present and match the check's expected signature when one is configured.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable identifier of this supplied evidence record (for example a CI run/job or check-run identifier).",
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "source": {
+          "description": "Human/traceable origin such as `github-actions:run:123:job:456`.",
+          "type": "string"
+        },
+        "tree": {
+          "$ref": "#/definitions/CommitId"
+        }
+      }
+    }
+  }
+}

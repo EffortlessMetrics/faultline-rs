@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use faultline_types::{
-    AnalysisReport, AnalysisRequest, CheckedOutRevision, CommitId, HistoryMode, PathChange,
-    ProbeObservation, ProbeSpec, QueueEntry, Result, RevisionSequence, RevisionSpec, RunHandle,
+    AnalysisReport, AnalysisRequest, CheckedOutRevision, CommitId, FaultlineError, HistoryMode,
+    IntegrationStrategy, PathChange, ProbeObservation, ProbeSpec, QueueEntry, Result,
+    RevisionSequence, RevisionSpec, RunHandle,
 };
 
 pub trait HistoryPort {
@@ -41,6 +42,26 @@ pub trait ProbePort {
 /// observations can be reused safely by content identity.
 pub trait QueueIntegrationPort {
     fn integrate(&self, base: &CommitId, entries: &[QueueEntry]) -> Result<Vec<CommitId>>;
+
+    /// Materialize cumulative states using an explicit integration strategy.
+    /// Adapters that only implement the legacy squash-style method can rely on
+    /// this default; the controller records the declared strategy separately.
+    fn integrate_with_strategy(
+        &self,
+        base: &CommitId,
+        entries: &[QueueEntry],
+        strategy: IntegrationStrategy,
+    ) -> Result<Vec<CommitId>> {
+        let _ = strategy;
+        self.integrate(base, entries)
+    }
+
+    /// Resolve the Git tree identity for a commit, when the adapter can.
+    fn tree_id(&self, _commit: &CommitId) -> Result<CommitId> {
+        Err(FaultlineError::Integration(
+            "adapter cannot resolve tree identity for commits".into(),
+        ))
+    }
 }
 
 pub trait RunStorePort {

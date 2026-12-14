@@ -1,0 +1,1730 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "RecoveryReport",
+  "type": "object",
+  "required": [
+    "accounting",
+    "comparison",
+    "diagnosis",
+    "outcome",
+    "plan",
+    "schema_version"
+  ],
+  "properties": {
+    "accounting": {
+      "$ref": "#/definitions/QueueAccounting"
+    },
+    "comparison": {
+      "$ref": "#/definitions/BaselineComparison"
+    },
+    "diagnosis": {
+      "$ref": "#/definitions/QueueDiagnosisReport"
+    },
+    "outcome": {
+      "$ref": "#/definitions/RecoveryOutcome"
+    },
+    "plan": {
+      "$ref": "#/definitions/RecoveryPlan"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "verification": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RecoveryVerification"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "wall_clock_ms": {
+      "default": 0,
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    }
+  },
+  "definitions": {
+    "AttributionBasis": {
+      "description": "How a finding was established.\n\nPrefix search identifies an observed failing boundary. Causal attribution requires testing reconstructed changes or subsets; interaction findings record both the individually passing states and the combined failing state.",
+      "oneOf": [
+        {
+          "description": "Only the ordered prefix sequence was observed; no reconstructed-change test has yet distinguished independent failure from interaction or confirmed which PR is responsible.",
+          "type": "object",
+          "required": [
+            "PrefixObserved"
+          ],
+          "properties": {
+            "PrefixObserved": {
+              "type": "object",
+              "required": [
+                "first_bad",
+                "last_good"
+              ],
+              "properties": {
+                "first_bad": {
+                  "$ref": "#/definitions/CommitId"
+                },
+                "last_good": {
+                  "$ref": "#/definitions/CommitId"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The implicated change was reconstructed on the baseline and failed independently of the rest of the queue.",
+          "type": "object",
+          "required": [
+            "IsolatedFailure"
+          ],
+          "properties": {
+            "IsolatedFailure": {
+              "type": "object",
+              "required": [
+                "isolated_commit"
+              ],
+              "properties": {
+                "isolated_commit": {
+                  "$ref": "#/definitions/CommitId"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A minimal subset of entries fails together, and every member passed when tested individually.",
+          "type": "object",
+          "required": [
+            "Interaction"
+          ],
+          "properties": {
+            "Interaction": {
+              "type": "object",
+              "required": [
+                "combined_failing",
+                "individual_passing",
+                "minimal_subset"
+              ],
+              "properties": {
+                "combined_failing": {
+                  "$ref": "#/definitions/ExperimentEvidence"
+                },
+                "individual_passing": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/ExperimentEvidence"
+                  }
+                },
+                "minimal_subset": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Attribution could not be completed within the configured guarantees or budget.",
+          "type": "object",
+          "required": [
+            "Unresolved"
+          ],
+          "properties": {
+            "Unresolved": {
+              "type": "object",
+              "required": [
+                "reasons"
+              ],
+              "properties": {
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BaselineComparison": {
+      "description": "Comparative compute measurements shipped with a recovery artifact so a consumer can see what the diagnosis cost relative to elementary baselines.",
+      "type": "object",
+      "required": [
+        "faultline_cache_reuses",
+        "faultline_predicate_executions",
+        "faultline_prefix_search_executions",
+        "faultline_queue_reconstruction_calls",
+        "faultline_reused_observations",
+        "faultline_search_runs",
+        "faultline_subset_experiments",
+        "faultline_verification_executions",
+        "ideal_binary_probes",
+        "naive_sequential_probes",
+        "queue_entries"
+      ],
+      "properties": {
+        "faultline_cache_reuses": {
+          "description": "Probe results satisfied from the in-investigation observation cache.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_predicate_executions": {
+          "description": "Actual predicate executions for the whole recovery investigation.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_prefix_search_executions": {
+          "description": "Subset of executions attributable to Faultline's prefix searches.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_queue_reconstruction_calls": {
+          "description": "Queue reconstruction calls (synthetic states / subset states).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_reused_observations": {
+          "description": "Supplied CI observations reused instead of executing the predicate.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_search_runs": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_subset_experiments": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "faultline_verification_executions": {
+          "description": "Subset of executions spent verifying the reconstructed queue.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "ideal_binary_probes": {
+          "description": "Ideal binary-narrowing executions for one transition over this queue: two endpoint probes plus one midpoint per level.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "naive_sequential_probes": {
+          "description": "One predicate execution per queue entry (naive sequential testing).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "queue_entries": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "BoundaryBasis": {
+      "description": "What evidence the reported boundary rests on and what remains unexamined.\n\nA `FirstBad` boundary pair is always two directly observed adjacent commits (a passing revision followed by a failing one). The basis states\n\n- whether more than that pair was checked, - how many probes verification spent, and - how many revisions in the supplied sequence were never observed.\n\nOnly [`Self::Exhaustive`] establishes the pass/fail pattern over the whole sequence for this predicate. Even that does not prove that no interacting subset of changes outside the linear prefixes can fail.",
+      "oneOf": [
+        {
+          "description": "Both commits in the reported pair were directly observed, and only the primary search ran. `unexamined` revisions were never probed, so a masked earlier failure or a later repair cannot be excluded.",
+          "type": "object",
+          "required": [
+            "observed_adjacent"
+          ],
+          "properties": {
+            "observed_adjacent": {
+              "type": "object",
+              "required": [
+                "unexamined"
+              ],
+              "properties": {
+                "unexamined": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A bounded verification pass probed `probed` previously unobserved revisions without finding a contradiction. `unexamined` revisions still were not observed; the absence of a violation is not established.",
+          "type": "object",
+          "required": [
+            "sampled_no_contradiction"
+          ],
+          "properties": {
+            "sampled_no_contradiction": {
+              "type": "object",
+              "required": [
+                "probed",
+                "unexamined"
+              ],
+              "properties": {
+                "probed": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "unexamined": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Every revision in the supplied sequence was observed and no non-monotonic contradiction was found.",
+          "type": "string",
+          "enum": [
+            "exhaustive"
+          ]
+        }
+      ]
+    },
+    "CheckObservationSummary": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "class",
+        "failure_signature_checked"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "class": {
+          "$ref": "#/definitions/ObservationClass"
+        },
+        "failure_signature_checked": {
+          "type": "boolean"
+        },
+        "failure_signature_matched": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "CommitId": {
+      "type": "string"
+    },
+    "Confidence": {
+      "type": "object",
+      "required": [
+        "label",
+        "score"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "score": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        }
+      }
+    },
+    "DiagnosticFinding": {
+      "description": "A machine-readable diagnostic finding for one queue check.",
+      "type": "object",
+      "required": [
+        "basis",
+        "check_id",
+        "commits",
+        "confidence",
+        "implicated_entries"
+      ],
+      "properties": {
+        "basis": {
+          "$ref": "#/definitions/AttributionBasis"
+        },
+        "boundary_basis": {
+          "description": "Verified boundary basis from the prefix search when one was used.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BoundaryBasis"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "check_id": {
+          "type": "string"
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CommitId"
+          }
+        },
+        "confidence": {
+          "$ref": "#/definitions/Confidence"
+        },
+        "implicated_entries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ExperimentEvidence": {
+      "description": "An observed reconstructed state used as causal evidence.",
+      "type": "object",
+      "required": [
+        "class",
+        "commit",
+        "entries"
+      ],
+      "properties": {
+        "class": {
+          "description": "The observed result of the check on that state.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ObservationClass"
+            }
+          ]
+        },
+        "commit": {
+          "description": "The synthetic commit that was checked out and probed.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CommitId"
+            }
+          ]
+        },
+        "entries": {
+          "description": "Queue entry ids included in the reconstructed state, in queue order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ExperimentRecord": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "class",
+        "commit",
+        "entries"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "class": {
+          "$ref": "#/definitions/ObservationClass"
+        },
+        "commit": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "entries": {
+          "description": "Queue entry ids in this reconstructed state (empty means baseline).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "FidelityAssessment": {
+      "type": "object",
+      "required": [
+        "reasons",
+        "status",
+        "strategy"
+      ],
+      "properties": {
+        "expected_commit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommitId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expected_tree": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommitId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reconstructed_commit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommitId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reconstructed_tree": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommitId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/FidelityStatus"
+        },
+        "strategy": {
+          "$ref": "#/definitions/IntegrationStrategy"
+        }
+      }
+    },
+    "FidelityStatus": {
+      "oneOf": [
+        {
+          "description": "Reconstructed full-queue tree equals the supplied failed merge-group commit tree under the declared integration strategy.",
+          "type": "string",
+          "enum": [
+            "verified"
+          ]
+        },
+        {
+          "description": "Reconstructed and expected trees differ; no authoritative attribution.",
+          "type": "string",
+          "enum": [
+            "mismatch"
+          ]
+        },
+        {
+          "description": "No failed merge-group commit was supplied.",
+          "type": "string",
+          "enum": [
+            "not_provided"
+          ]
+        },
+        {
+          "description": "Expected or reconstructed commit/tree could not be resolved.",
+          "type": "string",
+          "enum": [
+            "unreadable"
+          ]
+        }
+      ]
+    },
+    "FlakePolicy": {
+      "type": "object",
+      "required": [
+        "retries",
+        "stability_threshold"
+      ],
+      "properties": {
+        "retries": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "stability_threshold": {
+          "type": "number",
+          "format": "double"
+        }
+      }
+    },
+    "IntegrationStrategy": {
+      "description": "How an ordered queue should be materialized as cumulative Git states.\n\nThe reconstructed tree must be compared with the actual failed merge-group commit before attribution is authoritative. Different strategies preserve different Git history even when they produce the same tree.",
+      "oneOf": [
+        {
+          "description": "One cumulative single-parent commit per queue entry whose tree is the three-way merge of the previous state with the entry head (GitHub merge queue squash-style representation).",
+          "type": "string",
+          "enum": [
+            "squash"
+          ]
+        },
+        {
+          "description": "Cumulative two-parent merge commits (`parent`, `entry.head`), matching merge-commit queue topology.",
+          "type": "string",
+          "enum": [
+            "merge"
+          ]
+        },
+        {
+          "description": "Replay each PR commit as a linear commit onto the cumulative state, matching rebase-merge topology (multi-commit PRs stay multi-commit).",
+          "type": "string",
+          "enum": [
+            "rebase"
+          ]
+        }
+      ]
+    },
+    "MonotonicityCheck": {
+      "description": "How much non-monotonic verification to run after the cheap prefix search.\n\nThe default is [`Self::Off`]: a plain run reports only the adjacent transition it observed and states how many revisions remain unexamined. Enabling verification spends extra probes looking for a contradiction (typically a pass after a fail, i.e. a repair). Finding one establishes observed non-monotonic behavior; failing to find one within a bounded sample does **not** establish its absence. Only scanning every revision can exclude an unexamined interval for this predicate.",
+      "oneOf": [
+        {
+          "description": "Do not probe beyond the primary boundary search.",
+          "type": "string",
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "description": "Probe at most this many previously unobserved revisions, using midpoint selection within the unobserved tail. Stop early when a contradiction is observed. Remaining revisions stay unexamined.",
+          "type": "object",
+          "required": [
+            "sample"
+          ],
+          "properties": {
+            "sample": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Stop early only if a contradiction is observed. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
+          "type": "string",
+          "enum": [
+            "exhaustive"
+          ]
+        }
+      ]
+    },
+    "NamedCheck": {
+      "type": "object",
+      "required": [
+        "id",
+        "probe"
+      ],
+      "properties": {
+        "expected_failure_signature": {
+          "description": "Optional literal substring expected in a failing probe's output (or in a supplied failing observation's `failure_signature`) to establish that the investigated failure mechanism was reproduced.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "probe": {
+          "$ref": "#/definitions/ProbeSpec"
+        }
+      }
+    },
+    "ObservationClass": {
+      "type": "string",
+      "enum": [
+        "Pass",
+        "Fail",
+        "Skip",
+        "Indeterminate"
+      ]
+    },
+    "ProbeKind": {
+      "type": "string",
+      "enum": [
+        "Build",
+        "Test",
+        "Lint",
+        "PerfThreshold",
+        "Custom"
+      ]
+    },
+    "ProbeSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Exec"
+          ],
+          "properties": {
+            "Exec": {
+              "type": "object",
+              "required": [
+                "args",
+                "env",
+                "kind",
+                "program",
+                "timeout_seconds"
+              ],
+              "properties": {
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "env": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "maxItems": 2,
+                    "minItems": 2
+                  }
+                },
+                "kind": {
+                  "$ref": "#/definitions/ProbeKind"
+                },
+                "program": {
+                  "type": "string"
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Shell"
+          ],
+          "properties": {
+            "Shell": {
+              "type": "object",
+              "required": [
+                "kind",
+                "script",
+                "shell",
+                "timeout_seconds"
+              ],
+              "properties": {
+                "env": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "maxItems": 2,
+                    "minItems": 2
+                  }
+                },
+                "kind": {
+                  "$ref": "#/definitions/ProbeKind"
+                },
+                "script": {
+                  "type": "string"
+                },
+                "shell": {
+                  "$ref": "#/definitions/ShellKind"
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "QueueAccounting": {
+      "type": "object",
+      "required": [
+        "cache_reuses",
+        "checkouts",
+        "integration_calls",
+        "predicate_executions",
+        "prefix_search_executions",
+        "rejected_supplied_observations",
+        "reused_observations",
+        "search_runs",
+        "subset_experiments",
+        "total_probe_duration_ms",
+        "verification_executions"
+      ],
+      "properties": {
+        "cache_reuses": {
+          "description": "In-investigation observation cache hits.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "checkouts": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "integration_calls": {
+          "description": "Queue reconstruction/integration calls (includes cached misses only).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "predicate_executions": {
+          "description": "Total executions of a probe predicate during this investigation.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "prefix_search_executions": {
+          "description": "Subset of executions spent in Faultline prefix searches.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "rejected_supplied_observations": {
+          "description": "Supplied observations rejected by identity/signature validation.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "reused_observations": {
+          "description": "Supplied CI observations reused without executing the predicate.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "search_runs": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "subset_experiments": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "total_probe_duration_ms": {
+          "description": "Sum of raw probe durations for newly executed predicates.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verification_executions": {
+          "description": "Subset of executions spent verifying the reconstructed queue.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "QueueDiagnosisPolicy": {
+      "type": "object",
+      "required": [
+        "max_diagnosis_rounds",
+        "max_subset_experiments",
+        "search"
+      ],
+      "properties": {
+        "max_diagnosis_rounds": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_subset_experiments": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_total_probes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "require_failure_signature_match": {
+          "description": "When true, a check with an `expected_failure_signature` that cannot be matched is refused instead of merely reporting mechanism uncertainty.",
+          "default": false,
+          "type": "boolean"
+        },
+        "require_reproduction_fidelity": {
+          "description": "When true (default), authoritative attribution requires the reconstructed full queue tree to match the supplied failed merge-group commit when one is provided, and refuses when none is provided.",
+          "default": true,
+          "type": "boolean"
+        },
+        "require_verified_boundary": {
+          "description": "When true, a recovery plan is refused if an attribution rests only on an `observed_adjacent` boundary. Sampling or exhaustive verification is required before acting.",
+          "default": false,
+          "type": "boolean"
+        },
+        "search": {
+          "$ref": "#/definitions/SearchPolicy"
+        }
+      }
+    },
+    "QueueDiagnosisReport": {
+      "type": "object",
+      "required": [
+        "accounting",
+        "base",
+        "checks",
+        "entries",
+        "evidence_fingerprint",
+        "experiments",
+        "fidelity",
+        "findings",
+        "policy",
+        "rejected_evidence",
+        "reproduction",
+        "reused_evidence",
+        "schema_version",
+        "status",
+        "status_reasons"
+      ],
+      "properties": {
+        "accounting": {
+          "$ref": "#/definitions/QueueAccounting"
+        },
+        "base": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NamedCheck"
+          }
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/QueueEntry"
+          }
+        },
+        "evidence_fingerprint": {
+          "type": "string"
+        },
+        "experiments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ExperimentRecord"
+          }
+        },
+        "fidelity": {
+          "$ref": "#/definitions/FidelityAssessment"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DiagnosticFinding"
+          }
+        },
+        "policy": {
+          "$ref": "#/definitions/QueueDiagnosisPolicy"
+        },
+        "rejected_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RejectedEvidence"
+          }
+        },
+        "reproduction": {
+          "$ref": "#/definitions/ReproductionAssessment"
+        },
+        "reused_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReusedEvidence"
+          }
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/definitions/QueueDiagnosisStatus"
+        },
+        "status_reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "QueueDiagnosisStatus": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "complete"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "queue_passes"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "baseline_not_good"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "inconclusive"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "budget_exhausted"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "unapplicable_change"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Reconstructed tree does not match the supplied failed merge-group commit tree, so attribution would not be authoritative.",
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "fidelity_mismatch"
+              ]
+            }
+          }
+        },
+        {
+          "description": "No usable failed merge-group commit/fidelity was supplied or readable.",
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "fidelity_unverified"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "QueueEntry": {
+      "description": "One ordered merge-queue entry: an external identity (usually a PR id) and the commit whose tree represents the change to integrate.",
+      "type": "object",
+      "required": [
+        "head",
+        "id"
+      ],
+      "properties": {
+        "head": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "RecoveryOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "final_entries",
+            "state",
+            "verified_checks"
+          ],
+          "properties": {
+            "final_entries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "recovered"
+              ]
+            },
+            "verified_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reasons",
+            "state"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "no_action"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reasons",
+            "state"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "refused"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "actual",
+            "expected",
+            "state"
+          ],
+          "properties": {
+            "actual": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "stale_evidence"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "failing_checks",
+            "reasons",
+            "state"
+          ],
+          "properties": {
+            "failing_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "recovery_failed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reasons",
+            "state",
+            "status"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "diagnosis_inconclusive"
+              ]
+            },
+            "status": {
+              "$ref": "#/definitions/QueueDiagnosisStatus"
+            }
+          }
+        }
+      ]
+    },
+    "RecoveryPlan": {
+      "type": "object",
+      "required": [
+        "decision",
+        "evidence_fingerprint",
+        "kept_entries",
+        "notes",
+        "quarantined_entries",
+        "reasons",
+        "schema_version"
+      ],
+      "properties": {
+        "decision": {
+          "$ref": "#/definitions/RecoveryPlanDecision"
+        },
+        "evidence_fingerprint": {
+          "type": "string"
+        },
+        "kept_entries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "quarantined_entries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "schema_version": {
+          "type": "string"
+        }
+      }
+    },
+    "RecoveryPlanDecision": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "proposed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_action"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "refused"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "RecoveryVerification": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "checks",
+            "outcome",
+            "reconstructed_entries"
+          ],
+          "properties": {
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/VerifiedCheck"
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "verified"
+              ]
+            },
+            "reconstructed_entries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "checks",
+            "failing_checks",
+            "outcome",
+            "reconstructed_entries"
+          ],
+          "properties": {
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/VerifiedCheck"
+              }
+            },
+            "failing_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            },
+            "reconstructed_entries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "actual",
+            "expected",
+            "outcome"
+          ],
+          "properties": {
+            "actual": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string"
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "stale_evidence"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "RejectedEvidence": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "reason",
+        "supplied_id"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "supplied_id": {
+          "type": "string"
+        }
+      }
+    },
+    "ReproductionAssessment": {
+      "oneOf": [
+        {
+          "description": "The reconstructed full queue reproduced a failing check. Whether the failure mechanism was verified depends on the expected signature.",
+          "type": "object",
+          "required": [
+            "failing_checks",
+            "mechanism_verified",
+            "status"
+          ],
+          "properties": {
+            "failing_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "mechanism_verified": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "reproduced"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The reconstructed queue passed the supplied checks when its tree matched the failed commit tree. This is inability to reproduce, not proof that the original failure was transient.",
+          "type": "object",
+          "required": [
+            "observed_checks",
+            "reasons",
+            "status"
+          ],
+          "properties": {
+            "observed_checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/CheckObservationSummary"
+              }
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "not_reproduced"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The reconstructed queue failed, but the failure output/signature did not establish equivalence with the failure being investigated.",
+          "type": "object",
+          "required": [
+            "failing_checks",
+            "reasons",
+            "status"
+          ],
+          "properties": {
+            "failing_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "mechanism_unverified"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Reproduction fidelity was not established (missing or mismatched failed merge-group commit/tree).",
+          "type": "object",
+          "required": [
+            "reasons",
+            "status"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "fidelity_not_established"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The known-good baseline itself failed one or more checks.",
+          "type": "object",
+          "required": [
+            "failing_checks",
+            "status"
+          ],
+          "properties": {
+            "failing_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "baseline_not_good"
+              ]
+            }
+          }
+        },
+        {
+          "description": "The diagnosis stopped before reproduction could be assessed (for example budget exhaustion or an unapplicable change).",
+          "type": "object",
+          "required": [
+            "reasons",
+            "status"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "incomplete"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ReusedEvidence": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "class",
+        "equivalence",
+        "observed_commit",
+        "source",
+        "supplied_commit",
+        "supplied_id"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "class": {
+          "$ref": "#/definitions/ObservationClass"
+        },
+        "equivalence": {
+          "description": "`exact_commit` or `tree_equivalent_expected_head`.",
+          "type": "string"
+        },
+        "observed_commit": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "source": {
+          "type": "string"
+        },
+        "supplied_commit": {
+          "$ref": "#/definitions/CommitId"
+        },
+        "supplied_id": {
+          "type": "string"
+        }
+      }
+    },
+    "SearchPolicy": {
+      "type": "object",
+      "required": [
+        "max_probes"
+      ],
+      "properties": {
+        "flake_policy": {
+          "default": {
+            "retries": 0,
+            "stability_threshold": 1.0
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FlakePolicy"
+            }
+          ]
+        },
+        "max_probes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "monotonicity": {
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MonotonicityCheck"
+            }
+          ]
+        }
+      }
+    },
+    "ShellKind": {
+      "type": "string",
+      "enum": [
+        "Default",
+        "PosixSh",
+        "Cmd",
+        "PowerShell"
+      ]
+    },
+    "VerifiedCheck": {
+      "type": "object",
+      "required": [
+        "check_id",
+        "class",
+        "commit"
+      ],
+      "properties": {
+        "check_id": {
+          "type": "string"
+        },
+        "class": {
+          "$ref": "#/definitions/ObservationClass"
+        },
+        "commit": {
+          "$ref": "#/definitions/CommitId"
+        }
+      }
+    }
+  }
+}
