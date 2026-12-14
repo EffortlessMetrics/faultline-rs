@@ -9,6 +9,18 @@ Final-tree qualification at acceptance (all exit 0): `cargo fmt --check`,
 `faultline-probe-exec` suite executed on Windows and on Linux (WSL).
 See the session close-out for the full gate table.
 
+## Disposition (integration round, PR #99)
+
+- Item 1 (spawn race) -> issue #100.
+- Item 2 (setsid escape) -> comment on #59 (inside its boundary).
+- Item 3 (reader accumulation) -> issue #101.
+- Item 4 (timeout semantics) -> comment on #64 (probe-budget scope).
+- Item 5 (asymmetry) -> narrowed by the Linux post-exit verdict change;
+  remainder in the #59 comment.
+- Item 6 (tracked docs) -> issue #102.
+- Item 7 (panic burn-down) -> verified complete against the zero-entry
+  allowlist; #43 closed with evidence.
+
 The items below are preserved as distinct follow-ups. None of them reopens
 the release-hardening campaign; each is scoped to be worked (or explicitly
 declined) on its own evidence.
