@@ -18,6 +18,7 @@
 - Teach the scenario scanner nested block comments and byte strings, and share the probe bound constants between the CLI and the app layer.
 - Contain Windows probe descendants in a kill-on-close Job Object with a bounded `taskkill` fallback, bound every probe kill and wait path (including pipe-capture failures), and share the post-exit drain grace between stdout and stderr in alternating quanta so a held-open pipe cannot starve the other stream.
 - Teach the scenario scanner C and raw C string literals, same-line `#[test] fn` and `pub`/`pub(...) fn` declarations, and identifier-prefix guards for prefixed literals; drop the redundant `proptest!` body scan whose only unique matches were false positives on helpers.
+- Add an operational qualification suite (`faultline-qual`) with deterministic queue fixtures (`QueueFixtureBuilder`): 20-commit single-regression bisections assert exact attribution, probe budgets, and timing.
 
 ### Changed
 

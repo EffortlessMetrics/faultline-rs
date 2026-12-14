@@ -2,7 +2,7 @@ pub mod arb;
 pub mod fallible;
 pub mod secrets;
 
-use faultline_types::{CommitId, RevisionSequence};
+use faultline_types::{CommitId, RevisionSequence, ShellKind};
 use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
@@ -139,6 +139,122 @@ impl GitRepoBuilder {
             dir: self.dir,
             commits,
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// QueueFixtureBuilder — deterministic multi-commit queues with known ground truth
+// ---------------------------------------------------------------------------
+
+/// How one queue position behaves under the standard marker predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueMark {
+    Pass,
+    Fail,
+}
+
+impl QueueMark {
+    fn marker_content(self) -> &'static str {
+        match self {
+            QueueMark::Pass => "pass\n",
+            QueueMark::Fail => "fail\n",
+        }
+    }
+}
+
+/// A built linear queue: real commits in a real repository, oldest first.
+pub struct QueueFixture {
+    pub dir: TempDir,
+    pub commits: Vec<CommitId>,
+    /// Ground truth for single-regression queues: index of the first `Fail`.
+    /// `None` when the queue has no failing position.
+    pub first_failing: Option<usize>,
+}
+
+/// Builds a linear queue where each commit writes a marker file whose
+/// content is determined by that position's mark. The standard predicate
+/// ([`queue_predicate_script`]) exits 0 on `pass` and 1 otherwise (a missing
+/// marker counts as failure, so an untestable checkout never reads as
+/// passing), giving a deterministic oracle for every position.
+pub struct QueueFixtureBuilder {
+    marks: Vec<QueueMark>,
+    marker_path: String,
+}
+
+impl QueueFixtureBuilder {
+    /// Single deterministic regression: positions `[0, failing_from)` pass,
+    /// positions `[failing_from, n)` fail.
+    pub fn single_regression(n: usize, failing_from: usize) -> Self {
+        let marks = (0..n)
+            .map(|i| {
+                if i < failing_from {
+                    QueueMark::Pass
+                } else {
+                    QueueMark::Fail
+                }
+            })
+            .collect();
+        Self {
+            marks,
+            marker_path: "queue-marker.txt".to_string(),
+        }
+    }
+
+    /// Custom per-position marks.
+    pub fn custom(marks: Vec<QueueMark>) -> Self {
+        Self {
+            marks,
+            marker_path: "queue-marker.txt".to_string(),
+        }
+    }
+
+    /// Override the marker file path.
+    pub fn marker_path(mut self, path: &str) -> Self {
+        self.marker_path = path.to_string();
+        self
+    }
+
+    /// Marker path used by this builder.
+    pub fn marker(&self) -> &str {
+        &self.marker_path
+    }
+
+    /// Build the real repository. positional ground truth travels in the
+    /// returned fixture; failures are I/O or git errors, never panics.
+    pub fn build(self) -> Result<QueueFixture, String> {
+        let mut builder = GitRepoBuilder::new()?;
+        for (i, mark) in self.marks.iter().enumerate() {
+            builder = builder.commit(
+                &format!("queue position {i}"),
+                vec![FileOp::Write {
+                    path: self.marker_path.clone(),
+                    content: mark.marker_content().to_string(),
+                }],
+            );
+        }
+        let repo = builder.build()?;
+        let first_failing = self.marks.iter().position(|m| *m == QueueMark::Fail);
+        Ok(QueueFixture {
+            dir: repo.dir,
+            commits: repo.commits,
+            first_failing,
+        })
+    }
+}
+
+/// Predicate script implementing the marker oracle: exits 0 when the marker
+/// file contains `pass`, 1 otherwise. Single-quotes the marker path for
+/// both shells; paths containing a single quote are not supported.
+pub fn queue_predicate_script(shell: ShellKind, marker_path: &str) -> String {
+    match shell {
+        ShellKind::PosixSh => {
+            format!("test \"$(cat '{marker_path}' 2>/dev/null)\" = pass")
+        }
+        ShellKind::Cmd => format!("findstr /R /C:\"^pass$\" \"{marker_path}\" >NUL 2>&1",),
+        _ => format!(
+            "$content = Get-Content '{marker_path}' -Raw -ErrorAction SilentlyContinue; \
+             if ($content -and $content.Trim() -eq 'pass') {{ exit 0 }} else {{ exit 1 }}"
+        ),
     }
 }
 
@@ -443,5 +559,57 @@ mod tests {
         assert_eq!(repo.commits.len(), 1);
         assert!(repo.dir.path().join("src/lib/mod.rs").exists());
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // QueueFixtureBuilder tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn queue_single_regression_ground_truth() -> Result<(), String> {
+        let fixture = QueueFixtureBuilder::single_regression(20, 14).build()?;
+
+        assert_eq!(fixture.commits.len(), 20);
+        assert_eq!(fixture.first_failing, Some(14));
+        // Working tree sits at the head, which fails.
+        let head_marker = std::fs::read_to_string(fixture.dir.path().join("queue-marker.txt"))
+            .map_err(|e| format!("read head marker: {e}"))?;
+        assert_eq!(head_marker, "fail\n");
+        // SHAs are distinct 40-char revisions.
+        for c in &fixture.commits {
+            assert_eq!(c.0.len(), 40, "expected 40-char SHA, got: {}", c.0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn queue_custom_marks_ground_truth() -> Result<(), String> {
+        let fixture =
+            QueueFixtureBuilder::custom(vec![QueueMark::Pass, QueueMark::Fail, QueueMark::Pass])
+                .build()?;
+
+        assert_eq!(fixture.commits.len(), 3);
+        assert_eq!(fixture.first_failing, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_empty_has_no_failing_position() -> Result<(), String> {
+        let fixture = QueueFixtureBuilder::single_regression(0, 0).build()?;
+
+        assert!(fixture.commits.is_empty());
+        assert_eq!(fixture.first_failing, None);
+        Ok(())
+    }
+
+    #[test]
+    fn queue_predicate_script_shape() {
+        let sh = queue_predicate_script(ShellKind::PosixSh, "queue-marker.txt");
+        assert!(sh.contains("pass"), "sh oracle must test for pass: {sh}");
+        let ps = queue_predicate_script(ShellKind::PowerShell, "queue-marker.txt");
+        assert!(
+            ps.contains("exit 0") && ps.contains("exit 1"),
+            "powershell oracle must branch on pass: {ps}"
+        );
     }
 }

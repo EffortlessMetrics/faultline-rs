@@ -231,6 +231,19 @@ _No dedicated tests. Enum types are exercised transitively through `faultline-ty
 | `false_positives_are_not_scrubbed` | All FALSE_POSITIVES entries pass through unchanged | `FALSE_POSITIVES` corpus | faultline-fixtures | — | Fixture corpus | Req 9.2 | domain | Req 9.2 | — | faultline-fixtures | P1 | faultline-fixtures | no |
 | `sentinel_values_have_correct_prefix` | Sentinel env values carry the SENTINEL_ prefix | `arb_sentinel_value()` | faultline-fixtures | — | Fixture generator | — | domain | — | — | faultline-fixtures | P1 | faultline-fixtures | no |
 | `arb_report_with_sentinels_has_non_empty_sentinels` | Generated report contains non-empty sentinel values | `arb_analysis_report_with_sentinels()` | faultline-fixtures | — | Fixture generator | — | domain | — | — | faultline-fixtures | P1 | faultline-fixtures | no |
+| `queue_single_regression_ground_truth` | Queue builder produces 20-commit queue failing from position 14 | `QueueFixtureBuilder::single_regression(20, 14)` | faultline-fixtures | — | Builder correctness | — | domain | — | — | faultline-fixtures | P1 | faultline-fixtures | no |
+| `queue_custom_marks_ground_truth` | Queue builder honors custom per-position marks | `QueueFixtureBuilder::custom` | faultline-fixtures | — | Builder correctness | — | domain | — | — | faultline-fixtures | P1 | faultline-fixtures | no |
+| `queue_empty_has_no_failing_position` | Empty queue has no commits and no failing position | `QueueFixtureBuilder::single_regression(0, 0)` | faultline-fixtures | — | Edge case | — | domain | — | — | faultline-fixtures | P2 | faultline-fixtures | no |
+| `queue_predicate_script_shape` | Marker predicate script branches on pass for sh and PowerShell | `queue_predicate_script` | faultline-fixtures | — | Oracle shape | — | domain | — | — | faultline-fixtures | P1 | faultline-fixtures | no |
+
+### faultline-qual
+
+| Scenario | Problem | Fixture/Generator | Crate(s) | Artifact | Invariant | Refs | Tier | Req IDs | Contract | Mutation Surface | Crit | Owner | Review |
+|----------|---------|-------------------|----------|----------|-----------|------|------|---------|----------|------------------|------|-------|--------|
+| `single_regression_at_head` | 20-commit queue failing from position 1 localizes exactly | `QueueFixtureBuilder::single_regression(20, 1)` + live localize | faultline-qual | — | Exact attribution | — | app | — | — | faultline-app | P0 | faultline-qual | no |
+| `single_regression_mid_queue` | 20-commit queue failing from position 7 localizes exactly | `QueueFixtureBuilder::single_regression(20, 7)` + live localize | faultline-qual | — | Exact attribution | — | app | — | — | faultline-app | P0 | faultline-qual | no |
+| `single_regression_at_fourteen` | 20-commit queue failing from position 14 localizes exactly | `QueueFixtureBuilder::single_regression(20, 14)` + live localize | faultline-qual | — | Exact attribution | — | app | — | — | faultline-app | P0 | faultline-qual | no |
+| `single_regression_at_tail` | 20-commit queue failing only at the head localizes exactly | `QueueFixtureBuilder::single_regression(20, 19)` + live localize | faultline-qual | — | Exact attribution | — | app | — | — | faultline-app | P0 | faultline-qual | no |
 
 ---
 

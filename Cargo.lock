@@ -302,6 +302,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "faultline-qual"
+version = "0.0.1"
+dependencies = [
+ "faultline-app",
+ "faultline-codes",
+ "faultline-fixtures",
+ "faultline-git",
+ "faultline-ports",
+ "faultline-probe-exec",
+ "faultline-store",
+ "faultline-types",
+ "tempfile",
+]
+
+[[package]]
 name = "faultline-render"
 version = "0.0.1"
 dependencies = [

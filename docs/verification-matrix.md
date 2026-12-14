@@ -19,6 +19,7 @@ This matrix maps each workspace crate to its applicable verification techniques.
 | `faultline-rs` | entry | ✓ | ✓ | ✓ | ✓ | — | ✓ |
 | `faultline-loader` | infrastructure | ✓ | ✓ | — | — | — | — |
 | `faultline-fixtures` | testing | — | — | — | — | — | — |
+| `faultline-qual` | testing | — | ✓ | — | — | — | — |
 | `faultline-sarif` | adapter | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `faultline-junit` | adapter | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `xtask` | tooling | — | ✓ | — | — | — | — |

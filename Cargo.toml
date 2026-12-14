@@ -16,6 +16,7 @@ members = [
   "crates/faultline-sarif",
   "crates/faultline-junit",
   "crates/xtask",
+  "crates/faultline-qual",
 ]
 resolver = "2"
 

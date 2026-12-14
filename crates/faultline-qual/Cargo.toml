@@ -1,0 +1,26 @@
+[package]
+name = "faultline-qual"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Operational qualification suite for faultline (private harness, not published)"
+publish = false
+
+[dependencies]
+faultline-app = { path = "../faultline-app", version = "0.0.1" }
+faultline-codes = { path = "../faultline-codes", version = "0.0.1" }
+faultline-fixtures = { path = "../faultline-fixtures", version = "0.0.1" }
+faultline-git = { path = "../faultline-git", version = "0.0.1" }
+faultline-ports = { path = "../faultline-ports", version = "0.0.1" }
+faultline-probe-exec = { path = "../faultline-probe-exec", version = "0.0.1" }
+faultline-store = { path = "../faultline-store", version = "0.0.1" }
+faultline-types = { path = "../faultline-types", version = "0.0.1" }
+tempfile = "3"
+
+[lints]
+workspace = true

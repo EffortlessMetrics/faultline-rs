@@ -24,7 +24,8 @@ faultline-app (app: +flake retry loop, +capsule emit, +suspect surface wiring)
 
 Shared helper: faultline-loader (report loading for faultline-rs and xtask)
 
-Testing: faultline-fixtures (+arb generators for new types)
+Testing: faultline-fixtures (+arb generators for new types, +queue fixtures with known ground truth)
+Testing: faultline-qual (operational qualification suite driving live localizations)
 Tooling: xtask (+smoke, +docs-check, +check-scenarios, +export-*)
 ```
 
@@ -44,7 +45,8 @@ Tooling: xtask (+smoke, +docs-check, +check-scenarios, +export-*)
 | `faultline-render` | adapter | `faultline-types`, `faultline-codes` | property, unit, golden, fuzz, mutation | JSON + HTML + Markdown artifact writers — produces `analysis.json`, self-contained `index.html`, and Markdown dossier from an `AnalysisReport`. Renders ranked suspect surface with owner hints in all output formats. |
 | `faultline-rs` | entry | `faultline-app`, `faultline-git`, `faultline-probe-exec`, `faultline-store`, `faultline-render`, `faultline-loader`, `faultline-sarif`, `faultline-junit`, `faultline-types`, `faultline-codes`, `clap` | property, unit, golden, fuzz, smoke | Operator-facing CLI — parses arguments (including `--retries`, `--stability-threshold`, `--markdown`), constructs adapters, invokes `FaultlineApp::localize`, renders artifacts, prints summary. Subcommands: `reproduce`, `diff-runs`, `export-markdown`. |
 | `faultline-loader` | adapter-helper | `faultline-types`, `serde_json` | property, unit | Shared report loading — resolves and validates `analysis.json`/`report.json` files for the CLI and xtask. |
-| `faultline-fixtures` | testing | `faultline-types` | — | Fixture builders for BDD-style test scenarios — `RevisionSequenceBuilder` and `GitRepoBuilder` for constructing synthetic test data. Arbitrary generators for all new types (`SuspectEntry`, `FlakeSignal`, `FlakePolicy`, `ReproductionCapsule`, `RunComparison`). |
+| `faultline-fixtures` | testing | `faultline-types` | — | Fixture builders for BDD-style test scenarios — `RevisionSequenceBuilder` and `GitRepoBuilder` for constructing synthetic test data. Arbitrary generators for all new types (`SuspectEntry`, `FlakeSignal`, `FlakePolicy`, `ReproductionCapsule`, `RunComparison`). Queue fixtures with known ground truth for operational qualification. |
+| `faultline-qual` | testing | `faultline-app`, `faultline-git`, `faultline-probe-exec`, `faultline-store`, `faultline-types`, `faultline-codes`, `faultline-fixtures` | integration | Operational qualification suite — drives live `localize` runs against deterministic fixture queues and asserts verdicts, probe budgets, and timing. Private harness, never published. |
 | `faultline-sarif` | adapter | `faultline-types`, `serde`, `serde_json` | property, unit, golden, fuzz, mutation | SARIF v2.1.0 export adapter — converts an `AnalysisReport` (including suspect surface locations) into a SARIF document for GitHub Code Scanning and other SARIF-compatible tools. |
 | `faultline-junit` | adapter | `faultline-types`, `quick-xml` | property, unit, golden, fuzz, mutation | JUnit XML export adapter — converts an `AnalysisReport` (including suspect surface in system-out) into JUnit XML for CI dashboards. |
 | `xtask` | tooling | `faultline-types`, `faultline-loader`, `faultline-render`, `faultline-sarif`, `faultline-junit`, `schemars`, `serde_json`, `clap`, `anyhow` | unit | Repo operations binary — provides `cargo xtask` subcommands for CI, golden tests, schema generation, mutation testing, fuzzing, docs checking, release checks, scaffolding, smoke testing, scenario checking, and export commands (`export-markdown`, `export-sarif`, `export-junit`). |
