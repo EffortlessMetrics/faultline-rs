@@ -34,3 +34,22 @@ Best results come from predicates that are:
 - narrow enough to evaluate quickly
 
 When the predicate is noisy, `faultline` will reduce confidence and may return a suspect window instead of an exact first-bad commit.
+
+
+## Timeouts and cleanup
+
+`timeout_seconds` is the predicate's execution deadline. When it expires the
+probe adapter kills the owned process tree and then performs bounded cleanup:
+a post-exit drain grace of 2 seconds (`READER_GRACE`), a post-kill reap wait of
+5 seconds (`POST_KILL_WAIT`), and on Windows a bounded `taskkill` fallback wait
+of 10 seconds when Job Object setup failed. These cleanup budgets are separate
+from the execution deadline and are never folded into it.
+
+`ProbeObservation.duration_ms` reports total wall-clock time for the probe
+call, including cleanup after a timeout. For compute economics, a timeout
+observation's duration is therefore an upper bound on the predicate's own
+execution time. Kill guarantees follow the platform contract in the crate map:
+Windows uses a kill-on-close Job Object assigned before execution resumes
+(with `taskkill /T` as timeouts-only fallback); Linux owns a process group
+when stdin is non-terminal and signals that group after the leader exits (a
+`setsid` escapee is outside that guarantee).

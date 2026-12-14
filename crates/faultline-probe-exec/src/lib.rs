@@ -2,16 +2,63 @@ use faultline_codes::ObservationClass;
 use faultline_ports::ProbePort;
 use faultline_types::FaultlineError;
 use faultline_types::{CheckedOutRevision, ProbeObservation, ProbeSpec, Result, ShellKind};
+#[cfg(target_os = "linux")]
+use std::io::IsTerminal;
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
-#[cfg(target_os = "linux")]
-use std::{
-    io::IsTerminal,
-    sync::atomic::{AtomicBool, Ordering},
-};
+
+/// Campaign-wide bound on detached probe stream-reader threads. A normal
+/// probe drops to zero readers promptly; a daemonized descendant holding a
+/// pipe open would otherwise accumulate two threads per probe without limit.
+/// When the bound is reached, new probes fail explicitly instead of consuming
+/// unbounded threads and pipe handles.
+const MAX_ACTIVE_READER_THREADS: usize = 32;
+static ACTIVE_READER_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of detached stream-reader threads currently alive in this process.
+pub fn active_reader_threads() -> usize {
+    ACTIVE_READER_THREADS.load(Ordering::Acquire)
+}
+
+struct ReaderSlot<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for ReaderSlot<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn acquire_reader_slot_with<'a>(counter: &'a AtomicUsize, limit: usize) -> Result<ReaderSlot<'a>> {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        if current >= limit {
+            return Err(FaultlineError::Probe(format!(
+                "probe reader thread budget exhausted (active={current}, limit={limit})"
+            )));
+        }
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(ReaderSlot { counter }),
+            Err(next) => current = next,
+        }
+    }
+}
+
+fn acquire_reader_slot(limit: usize) -> Result<ReaderSlot<'static>> {
+    acquire_reader_slot_with(&ACTIVE_READER_THREADS, limit)
+}
 
 #[cfg(target_os = "linux")]
 mod unix;
@@ -118,12 +165,25 @@ fn spawn_stream_reader<R>(
 where
     R: Read + Send + 'static,
 {
+    spawn_stream_reader_with_limit(stream, stream_name, MAX_ACTIVE_READER_THREADS)
+}
+
+fn spawn_stream_reader_with_limit<R>(
+    stream: R,
+    stream_name: &'static str,
+    max_reader_threads: usize,
+) -> Result<Receiver<std::io::Result<Vec<u8>>>>
+where
+    R: Read + Send + 'static,
+{
+    let slot = acquire_reader_slot(max_reader_threads)?;
     // Bounded queue: a fast-spewing probe must apply backpressure to
     // the reader instead of queuing chunks without limit in memory.
     let (sender, receiver) = mpsc::sync_channel::<std::io::Result<Vec<u8>>>(16);
     thread::Builder::new()
         .name(format!("faultline-{stream_name}-reader"))
         .spawn(move || {
+            let _slot = slot;
             let mut stream = stream;
             let mut chunk = [0u8; 8192];
             loop {
@@ -237,23 +297,21 @@ fn drain_until_deadline(
 ///
 /// `std::process::Command` cannot place a child in a Job Object, so the
 /// small kernel32 surface needed here is declared directly instead of
-/// taking a new dependency. The probe child is assigned to a per-run job
-/// immediately after spawning. Descendants created by the child join the
-/// same job automatically (unless they request breakaway, which the job
-/// does not grant), so terminating the job terminates the whole tree even
-/// when individual PIDs have been recycled or reparented. `taskkill /T`
-/// remains only as a fallback when job setup fails.
-///
-/// Residual limitation: a child that spawns a grandchild *and exits* in
-/// the microseconds between `spawn` and `AssignProcessToJobObject` leaves
-/// that grandchild outside the job. Closing that window would require
-/// `CREATE_SUSPENDED` plus manual thread resumption, i.e. reimplementing
-/// process creation; the assignment here happens before any wait or drain,
-/// so the window is as small as this design allows.
+/// taking a new dependency. The probe child is created suspended, assigned
+/// to a per-run job, and only then resumed. Descendants created by the child
+/// join the same job automatically (unless they request breakaway, which the
+/// job does not grant), so no descendant can run outside the job even when
+/// the child would otherwise spawn a grandchild and exit immediately.
+/// `taskkill /T` remains only as a fallback when job setup fails.
 #[cfg(windows)]
 mod job {
     use std::os::raw::{c_int, c_void};
 
+    /// Creation flag for spawning a process whose primary thread is
+    /// suspended until containment is established.
+    pub(super) const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0000_0002;
     /// Kill remaining job members when the last job handle closes. This is
     /// the backstop for paths that return while a detached descendant is
     /// still alive: normal completion drains output first, so members still
@@ -263,6 +321,22 @@ mod job {
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: c_int = 9;
 
     type Handle = *mut c_void;
+
+    #[repr(C)]
+    struct ThreadEntry32 {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_thread_id: u32,
+        th32_owner_process_id: u32,
+        tp_base_pri: i32,
+        tp_delta_pri: i32,
+        dw_flags: u32,
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    const _: () = {
+        assert!(size_of::<ThreadEntry32>() == 28);
+    };
 
     /// Mirrors `JOBOBJECT_BASIC_LIMIT_INFORMATION`. `PriorityClass` and
     /// `SchedulingClass` are part of the SDK layout: omitting them shortens
@@ -339,7 +413,75 @@ mod job {
         ) -> c_int;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> c_int;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> c_int;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+        fn Thread32First(snapshot: Handle, entry: *mut ThreadEntry32) -> c_int;
+        fn Thread32Next(snapshot: Handle, entry: *mut ThreadEntry32) -> c_int;
+        fn OpenThread(desired_access: u32, inherit_handle: c_int, thread_id: u32) -> Handle;
+        fn ResumeThread(thread: Handle) -> u32;
         fn CloseHandle(object: Handle) -> c_int;
+    }
+
+    /// Resume every thread of a freshly spawned suspended process. The
+    /// process has not executed user code yet, so it has only its primary
+    /// thread; enumerating by PID avoids relying on undocumented creation
+    /// info. Returns an error if no thread could be resumed so the caller
+    /// fails closed instead of returning a stuck probe.
+    pub(super) fn resume_process(pid: u32) -> std::io::Result<()> {
+        // SAFETY: Snapshot with no attributes returns a handle or the invalid
+        // sentinel; the sentinel is checked before use and the handle closed
+        // on every path below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot as isize == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entry = ThreadEntry32 {
+            dw_size: u32::try_from(size_of::<ThreadEntry32>()).unwrap_or(u32::MAX),
+            cnt_usage: 0,
+            th32_thread_id: 0,
+            th32_owner_process_id: 0,
+            tp_base_pri: 0,
+            tp_delta_pri: 0,
+            dw_flags: 0,
+        };
+        let mut resumed = 0usize;
+        let mut failure: Option<std::io::Error> = None;
+        // SAFETY: `entry` is a properly sized THREADENTRY32 owned by this
+        // function; dw_size was set before the first call.
+        let mut has_entry = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+        while has_entry {
+            if entry.th32_owner_process_id == pid {
+                // SAFETY: thread id comes from the system snapshot; a null
+                // return is checked and reported if no thread was resumed.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32_thread_id) };
+                if thread.is_null() {
+                    failure = Some(std::io::Error::last_os_error());
+                } else {
+                    // SAFETY: `thread` is a live handle with SUSPEND_RESUME.
+                    let previous = unsafe { ResumeThread(thread) };
+                    if previous == u32::MAX && failure.is_none() {
+                        failure = Some(std::io::Error::last_os_error());
+                    } else if previous != u32::MAX {
+                        resumed += 1;
+                    }
+                    // SAFETY: `thread` is owned by this scope.
+                    unsafe {
+                        CloseHandle(thread);
+                    }
+                }
+            }
+            // SAFETY: snapshot and entry remain valid for the enumeration.
+            has_entry = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+        }
+        // SAFETY: `snapshot` is a live snapshot handle owned by this scope.
+        unsafe {
+            CloseHandle(snapshot);
+        }
+        if resumed == 0 {
+            return Err(failure.unwrap_or_else(|| {
+                std::io::Error::other(format!("no suspended thread found for probe process {pid}"))
+            }));
+        }
+        Ok(())
     }
 
     pub(super) struct JobGuard {
@@ -637,17 +779,29 @@ fn capture_foreground(
     started: Instant,
     timeout: Duration,
 ) -> Result<CapturedProbe> {
+    #[cfg(windows)]
+    let (mut child, job) = {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(job::CREATE_SUSPENDED);
+        let mut child = command
+            .spawn()
+            .map_err(|err| FaultlineError::Probe(err.to_string()))?;
+        // Contain the suspended child before its first instruction executes;
+        // then resume it. `None` (job setup failed) selects the bounded
+        // `taskkill` fallback at kill time but the child still runs.
+        let job = job::JobGuard::assign(&child);
+        if let Err(err) = job::resume_process(child.id()) {
+            terminate_after_setup_failure(&mut child, job.as_ref());
+            return Err(FaultlineError::Probe(format!(
+                "failed to resume contained probe process: {err}"
+            )));
+        }
+        (child, job)
+    };
+    #[cfg(not(windows))]
     let mut child = command
         .spawn()
         .map_err(|err| FaultlineError::Probe(err.to_string()))?;
-
-    // Contain the child before any wait or drain so the tree-kill path
-    // covers the whole run. `None` (job setup failed) selects the
-    // `taskkill` fallback at kill time. The guard lives until the end of
-    // this function; its kill-on-close handle is the backstop for
-    // detached stragglers.
-    #[cfg(windows)]
-    let job = job::JobGuard::assign(&child);
 
     // Drain both pipes while the child is running. Waiting for the child before
     // reading can deadlock once either operating-system pipe buffer fills.
@@ -1272,6 +1426,27 @@ mod tests {
             "signal-killed process should be classified as Indeterminate"
         );
         assert!(!obs.timed_out, "should not be marked as timed out");
+        Ok(())
+    }
+
+    #[test]
+    fn reader_thread_budget_rejects_excess_and_releases_slots()
+    -> std::result::Result<(), Box<dyn Error>> {
+        let counter = AtomicUsize::new(0);
+        let first = acquire_reader_slot_with(&counter, 2)?;
+        let second = acquire_reader_slot_with(&counter, 2)?;
+        assert_eq!(counter.load(Ordering::Acquire), 2);
+        let rejected = acquire_reader_slot_with(&counter, 2);
+        assert!(
+            matches!(rejected, Err(FaultlineError::Probe(ref message)) if message.contains("reader thread budget exhausted")),
+            "third slot must be rejected with a bounded-resource error"
+        );
+        drop(first);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        let third = acquire_reader_slot_with(&counter, 2)?;
+        drop(second);
+        drop(third);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
         Ok(())
     }
 

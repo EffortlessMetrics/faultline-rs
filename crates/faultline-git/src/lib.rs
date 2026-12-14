@@ -10,9 +10,21 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static WORKTREE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Recent scratch worktrees with an owner marker are treated as live so one
+/// concurrent investigation cannot delete another's checkout. Older leftover
+/// worktrees (crashed runs) are reclaimed on the next startup.
+const OWNED_WORKTREE_GRACE: Duration = Duration::from_secs(60 * 60);
+
+fn epoch_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
 
 #[derive(Debug, Clone)]
 pub struct GitAdapter {
@@ -65,6 +77,20 @@ impl GitAdapter {
                 continue;
             }
 
+            let marker = Self::owner_marker_path(&path);
+            if let Ok(contents) = fs::read_to_string(&marker) {
+                let created_ms = contents
+                    .lines()
+                    .nth(1)
+                    .and_then(|line| line.trim().parse::<u128>().ok());
+                let age_ms = created_ms
+                    .map(|created| epoch_millis().saturating_sub(created))
+                    .unwrap_or(u128::MAX);
+                if age_ms < OWNED_WORKTREE_GRACE.as_millis() {
+                    continue;
+                }
+            }
+
             // Try git worktree remove --force first
             let git_result = Command::new("git")
                 .args(["worktree", "remove", "--force"])
@@ -78,6 +104,7 @@ impl GitAdapter {
             };
 
             if removed_by_git {
+                let _ = fs::remove_file(&marker);
                 continue;
             }
 
@@ -88,8 +115,22 @@ impl GitAdapter {
                     path.display(),
                     e
                 );
+            } else {
+                let _ = fs::remove_file(&marker);
             }
         }
+    }
+
+    fn owner_marker_path(worktree: &std::path::Path) -> PathBuf {
+        let mut name = worktree.file_name().unwrap_or_default().to_os_string();
+        name.push(".owner");
+        worktree.with_file_name(name)
+    }
+
+    fn write_owner_marker(worktree: &std::path::Path) -> Result<()> {
+        let contents = format!("{}\n{}\n", std::process::id(), epoch_millis());
+        fs::write(Self::owner_marker_path(worktree), contents)?;
+        Ok(())
     }
 
     fn verify_git_available() -> Result<()> {
@@ -587,14 +628,20 @@ impl CheckoutPort for GitAdapter {
     fn checkout_revision(&self, commit: &CommitId) -> Result<CheckedOutRevision> {
         let worktree_path = self.unique_worktree_path(commit);
         fs::create_dir_all(&self.scratch_root)?;
-        self.git_status(vec![
+        // Write the owner marker before the directory becomes visible so a
+        // concurrent GitAdapter construction never mistakes it for stale.
+        Self::write_owner_marker(&worktree_path)?;
+        if let Err(err) = self.git_status(vec![
             OsString::from("worktree"),
             OsString::from("add"),
             OsString::from("--detach"),
             OsString::from("--force"),
             worktree_path.as_os_str().to_os_string(),
             OsString::from(commit.0.clone()),
-        ])?;
+        ]) {
+            let _ = fs::remove_file(Self::owner_marker_path(&worktree_path));
+            return Err(err);
+        }
         Ok(CheckedOutRevision {
             commit: commit.clone(),
             path: worktree_path,
@@ -619,6 +666,7 @@ impl CheckoutPort for GitAdapter {
                 );
             }
         }
+        let _ = fs::remove_file(Self::owner_marker_path(&checkout.path));
         Ok(())
     }
 }
@@ -1025,6 +1073,72 @@ mod env_validation_tests {
         assert!(
             !stale.exists(),
             "stale worktree directory should be removed after GitAdapter construction"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recent_owned_worktree_is_not_deleted_by_concurrent_construction() -> TestResult {
+        let repo = GitRepoBuilder::new()?
+            .commit(
+                "initial",
+                vec![FileOp::Write {
+                    path: "file.txt".into(),
+                    content: "hello".into(),
+                }],
+            )
+            .build()?;
+        let repo_path = repo.dir.path();
+        let scratch = repo_path.join(".faultline").join("scratch");
+        fs::create_dir_all(&scratch)?;
+        let active = scratch.join("active-worktree-12345");
+        fs::create_dir_all(&active)?;
+        fs::write(active.join("marker.txt"), "active")?;
+        GitAdapter::write_owner_marker(&active)?;
+
+        let _adapter = GitAdapter::new(repo_path)?;
+        assert!(
+            active.exists(),
+            "a recent owned worktree must survive another adapter's startup cleanup"
+        );
+        assert!(
+            GitAdapter::owner_marker_path(&active).exists(),
+            "owner marker must stay while the worktree is retained"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_owned_worktree_is_reclaimed_on_construction() -> TestResult {
+        let repo = GitRepoBuilder::new()?
+            .commit(
+                "initial",
+                vec![FileOp::Write {
+                    path: "file.txt".into(),
+                    content: "hello".into(),
+                }],
+            )
+            .build()?;
+        let repo_path = repo.dir.path();
+        let scratch = repo_path.join(".faultline").join("scratch");
+        fs::create_dir_all(&scratch)?;
+        let stale = scratch.join("old-worktree-12345");
+        fs::create_dir_all(&stale)?;
+        fs::write(stale.join("marker.txt"), "old")?;
+        let old_ms = epoch_millis().saturating_sub(OWNED_WORKTREE_GRACE.as_millis() + 60_000);
+        fs::write(
+            GitAdapter::owner_marker_path(&stale),
+            format!("{}\n{}\n", std::process::id(), old_ms),
+        )?;
+
+        let _adapter = GitAdapter::new(repo_path)?;
+        assert!(
+            !stale.exists(),
+            "an expired owned worktree must be reclaimed"
+        );
+        assert!(
+            !GitAdapter::owner_marker_path(&stale).exists(),
+            "expired owner marker must be removed with the worktree"
         );
         Ok(())
     }
