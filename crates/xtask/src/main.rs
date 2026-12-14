@@ -46,6 +46,12 @@ enum Command {
         #[arg(long)]
         baseline_rev: Option<String>,
     },
+    /// Run only the public API compatibility checks (pre-merge release gate)
+    ReleaseCompat {
+        /// Compare an initial unpublished release with this source revision.
+        #[arg(long)]
+        baseline_rev: Option<String>,
+    },
     /// Generate boilerplate for new repo artifacts
     Scaffold {
         #[command(subcommand)]
@@ -194,6 +200,24 @@ fn run_cmd(contract: &str, cmd: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn run_semver_checks(baseline_rev: Option<&str>) -> Result<()> {
+    let mut semver_args = vec![
+        "semver-checks",
+        "-p",
+        "faultline-types",
+        "-p",
+        "faultline-codes",
+        "-p",
+        "faultline-ports",
+    ];
+    if let Some(revision) = baseline_rev {
+        // The prototype version was never fully published. Require unchanged
+        // public APIs instead of inferring compatibility from that version.
+        semver_args.extend(["--baseline-rev", revision, "--release-type", "patch"]);
+    }
+    run_cmd("semver compatibility", "cargo", &semver_args)
+}
+
 /// Load an `AnalysisReport` from a run directory or file path using the shared loader.
 ///
 /// Uses `faultline_loader::locate_and_load_report()` which implements deterministic
@@ -279,16 +303,25 @@ fn main() -> Result<()> {
         Command::DocsCheck => {
             println!("=== docs-check ===\n");
 
-            // Step 1: Build mdBook (if mdbook is available)
+            let root = xtask::scaffold::workspace_root()?;
+
+            // Step 1: Build mdBook (if mdbook is available) into a scratch
+            // directory under target/ so verification never mutates tracked
+            // book output or dirties the checkout. mdBook resolves a relative
+            // --dest-dir against the process cwd, and a Windows absolute path
+            // is misparsed as a URL, so use a repo-root relative path.
             if tools::has_tool("mdbook") {
-                run_cmd("mdbook build", "mdbook", &["build", "docs/book"])?;
+                run_cmd(
+                    "mdbook build",
+                    "mdbook",
+                    &["build", "docs/book", "--dest-dir", "target/docs-book"],
+                )?;
             } else {
                 println!("  mdbook not found, skipping book build");
             }
 
             // Step 2: Real link checking across all Markdown files
             println!("\n=> link check");
-            let root = xtask::scaffold::workspace_root()?;
             xtask::docs_check::check_links(&root)?;
 
             println!("\n=== docs-check passed ===");
@@ -302,22 +335,15 @@ fn main() -> Result<()> {
             println!("=== release-check ===\n");
             run_cmd("supply-chain policy", "cargo", &["deny", "check"])?;
             run_cmd("security audit", "cargo", &["audit"])?;
-            let mut semver_args = vec![
-                "semver-checks",
-                "-p",
-                "faultline-types",
-                "-p",
-                "faultline-codes",
-                "-p",
-                "faultline-ports",
-            ];
-            if let Some(revision) = baseline_rev.as_deref() {
-                // The prototype version was never published. Require unchanged
-                // public APIs instead of inferring compatibility from that version.
-                semver_args.extend(["--baseline-rev", revision, "--release-type", "patch"]);
-            }
-            run_cmd("semver compatibility", "cargo", &semver_args)?;
+            run_semver_checks(baseline_rev.as_deref())?;
             println!("\n=== release-check passed ===");
+        }
+
+        Command::ReleaseCompat { baseline_rev } => {
+            tools::ensure_tool("cargo-semver-checks", "cargo install cargo-semver-checks");
+            println!("=== release-compat ===\n");
+            run_semver_checks(baseline_rev.as_deref())?;
+            println!("\n=== release-compat passed ===");
         }
 
         Command::Scaffold { kind } => {

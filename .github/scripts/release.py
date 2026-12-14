@@ -1,4 +1,9 @@
-"""Scoped faultline-rs 0.0.1 qualification and publication controls (Python 3.11+)."""
+"""Scoped faultline-rs qualification and publication controls (Python 3.11+).
+
+Plans live at `.github/release-<version>.json`. The 0.0.1 plan preserves the
+historical mixed-source anchors; newer releases (starting at 0.1.0) publish the
+complete public crate set from one source revision with no registry anchors.
+"""
 
 import hashlib
 import io
@@ -44,20 +49,33 @@ def unique_object(pairs):
     return result
 
 
-def load_plan(root):
-    plan = json.loads((root / ".github/release-0.0.1.json").read_text(),
+def workspace_version(root):
+    workspace = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]
+    return workspace["package"]["version"]
+
+
+def load_plan(root, version=None):
+    if version is None:
+        version = workspace_version(root)
+    plan = json.loads((root / f".github/release-{version}.json").read_text(),
                       object_pairs_hook=unique_object)
     assert set(plan) == {"version", "tag", "published_source", "published",
                          "publish_order", "minimum_publish_interval_seconds"}
-    assert plan["version"] == "0.0.1" and plan["tag"] == "faultline-rs-v0.0.1"
-    assert plan["published_source"] == LEGACY, "unsupported original source"
-    assert set(plan["published"]) == PUBLISHED
-    assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in plan["published"].values())
+    assert plan["version"] == version and plan["tag"] == f"faultline-rs-v{version}"
     order = plan["publish_order"]
-    assert len(order) == 9 and len(set(order)) == len(order)
-    assert set(order) == PUBLIC - PUBLISHED, "unsupported publication selection"
+    assert len(order) == len(set(order))
     assert type(plan["minimum_publish_interval_seconds"]) is int
     assert plan["minimum_publish_interval_seconds"] == 60
+    if version == "0.0.1":
+        assert plan["published_source"] == LEGACY, "unsupported original source"
+        assert set(plan["published"]) == PUBLISHED
+        assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in plan["published"].values())
+        assert len(order) == 9
+        assert set(order) == PUBLIC - PUBLISHED, "unsupported publication selection"
+    else:
+        assert plan["published_source"] is None, "fresh releases have no legacy anchors"
+        assert plan["published"] == {}, "fresh releases have no published anchors"
+        assert set(order) == PUBLIC, "fresh releases publish the complete public set"
     return plan
 
 
@@ -69,7 +87,7 @@ def git_file(root, source, path):
     return subprocess.check_output(["git", "show", source + ":" + path], cwd=root)
 
 
-def internal_dependencies(manifest, include_dev=False):
+def internal_dependencies(manifest, include_dev=False, version="0.0.1"):
     result = set()
     sections = [manifest] + list(manifest.get("target", {}).values())
     for section in sections:
@@ -80,12 +98,12 @@ def internal_dependencies(manifest, include_dev=False):
                 if not name.startswith("faultline-") or "version" not in details:
                     continue
                 assert name in PUBLIC, ("unsupported internal dependency", name)
-                assert details["version"] == "0.0.1", (name, details)
+                assert details["version"] == version, (name, details)
                 result.add(name)
     return result
 
 
-def internal_manifest_contract(manifest):
+def internal_manifest_contract(manifest, version="0.0.1"):
     result = {}
     sections = [("", manifest)] + list(manifest.get("target", {}).items())
     for target, section in sections:
@@ -98,7 +116,7 @@ def internal_manifest_contract(manifest):
                 if "version" not in details:
                     assert kind == "dev-dependencies" and name in PRIVATE, ("unversioned public dependency", name)
                     continue
-                assert name in PUBLIC and details["version"] == "0.0.1"
+                assert name in PUBLIC and details["version"] == version
                 result[(target, kind, alias)] = {key: value for key, value in details.items() if key != "path"}
     return result
 
@@ -120,10 +138,11 @@ def workspace_packages(root, plan):
             assert name in PUBLIC and info.get("publish", True) in (True, ["crates-io"]), name
         packages[name] = {"path": member, "manifest": manifest}
     assert set(packages) == PUBLIC | PRIVATE
+    anchors = set(plan["published"])
     positions = {name: index for index, name in enumerate(plan["publish_order"])}
     for name, position in positions.items():
-        for dependency in internal_dependencies(packages[name]["manifest"], True):
-            assert dependency in PUBLISHED or positions[dependency] < position, ("publication dependency order", name, dependency)
+        for dependency in internal_dependencies(packages[name]["manifest"], True, plan["version"]):
+            assert dependency in anchors or positions[dependency] < position, ("publication dependency order", name, dependency)
     return packages
 
 
@@ -134,11 +153,12 @@ def validate_selection(root, environment):
     source = git(root, "rev-parse", "HEAD")
     assert source == environment["GITHUB_SHA"] == environment["GITHUB_WORKFLOW_SHA"]
     assert not git(root, "status", "--porcelain", "--untracked-files=no")
-    legacy_ref = "refs/tags/" + LEGACY["tag"]
-    assert git(root, "cat-file", "-t", legacy_ref) == "tag"
-    assert git(root, "rev-parse", legacy_ref) == LEGACY["tag_object"]
-    assert git(root, "rev-parse", legacy_ref + "^{commit}") == LEGACY["sha"]
-    assert git(root, "rev-parse", legacy_ref + "^{tree}") == LEGACY["tree"]
+    if plan["version"] == "0.0.1":
+        legacy_ref = "refs/tags/" + LEGACY["tag"]
+        assert git(root, "cat-file", "-t", legacy_ref) == "tag"
+        assert git(root, "rev-parse", legacy_ref) == LEGACY["tag_object"]
+        assert git(root, "rev-parse", legacy_ref + "^{commit}") == LEGACY["sha"]
+        assert git(root, "rev-parse", legacy_ref + "^{tree}") == LEGACY["tree"]
     publish = environment["GITHUB_REF_TYPE"] == "tag"
     if publish:
         ref = environment["GITHUB_REF"]
@@ -269,7 +289,7 @@ def inspect_archive(root, archive, name, source, member, version, expected_membe
         assert len(binaries) == 1 and binaries[0]["name"] == "faultline-rs" and binaries[0]["path"] == "src/main.rs", "normalized CLI binary identity mismatch"
     original = git_file(root, source, member + "/Cargo.toml")
     assert files["Cargo.toml.orig"] == original, ("original manifest source mismatch", name)
-    assert internal_manifest_contract(manifest) == internal_manifest_contract(tomllib.loads(original.decode())), ("normalized internal manifest differs from source", name)
+    assert internal_manifest_contract(manifest, version) == internal_manifest_contract(tomllib.loads(original.decode()), version), ("normalized internal manifest differs from source", name)
     assert files["README.md"] == git_file(root, source, "README.md"), ("README provenance mismatch", name)
     assert files["LICENSE"] == git_file(root, source, "LICENSE")
     assert b"END OF TERMS AND CONDITIONS" in files["LICENSE"]
@@ -279,7 +299,7 @@ def inspect_archive(root, archive, name, source, member, version, expected_membe
     for path, contents in files.items():
         if path not in {"Cargo.toml", "Cargo.toml.orig", "Cargo.lock", ".cargo_vcs_info.json", "README.md", "LICENSE"}:
             assert contents == git_file(root, source, member + "/" + path), ("included source mismatch", name, path)
-    internal_dependencies(manifest, True)
+    internal_dependencies(manifest, True, version)
     lock = tomllib.loads(files["Cargo.lock"].decode())["package"]
     return {"name": name, "version": version, "sha256": sha256(data), "source_sha": source,
             "license_bytes": len(files["LICENSE"]), "readme_bytes": len(files["README.md"]),
@@ -290,23 +310,24 @@ def inspect_archives(root, source):
     plan = load_plan(root)
     packages = workspace_packages(root, plan)
     fresh = set(plan["publish_order"])
+    anchors_published = set(plan["published"])
     version = plan["version"]
     canonical = root / "target/package"
     anchors = root / "target/published-anchors"
     inventory = json.loads((canonical / "package-file-lists.json").read_text(), object_pairs_hook=unique_object)
     assert set(inventory) == fresh
     assert {p.name for p in canonical.glob("*.crate")} == {f"{name}-{version}.crate" for name in fresh}
-    assert {p.name for p in anchors.glob("*.crate")} == {f"{name}-{version}.crate" for name in PUBLISHED}
+    assert {p.name for p in anchors.glob("*.crate")} == {f"{name}-{version}.crate" for name in anchors_published}
     receipts, manifests, locks = {}, {}, {}
     for name in sorted(PUBLIC):
-        original = name in PUBLISHED
+        original = name in anchors_published
         archive = (anchors if original else canonical) / f"{name}-{version}.crate"
-        expected_source = LEGACY["sha"] if original else source
+        expected_source = plan["published_source"]["sha"] if original else source
         receipt, manifest, lock = inspect_archive(root, archive, name, expected_source, packages[name]["path"], version,
                                                  None if original else inventory[name])
         if original:
             assert receipt["sha256"] == plan["published"][name], ("original archive hash mismatch", name)
-            assert internal_dependencies(manifest, True) <= PUBLISHED, ("original anchor depends on corrected source", name)
+            assert internal_dependencies(manifest, True, version) <= anchors_published, ("original anchor depends on corrected source", name)
         else:
             temporary = canonical / "tmp-crate" / archive.name
             assert temporary.read_bytes() == archive.read_bytes(), ("dry-run/canonical archive mismatch", name)
@@ -321,11 +342,11 @@ def inspect_archives(root, source):
         own = [p for p in internal if p["name"] == name]
         assert len(own) == 1 and own[0]["version"] == version and "source" not in own[0] and "checksum" not in own[0]
         actual = {p["name"]: p for p in internal if p["name"] != name}
-        expected = internal_dependencies(manifests[name], True)
+        expected = internal_dependencies(manifests[name], True, version)
         pending = list(expected)
         while pending:
             dependency = pending.pop()
-            for child in internal_dependencies(manifests[dependency]):
+            for child in internal_dependencies(manifests[dependency], False, version):
                 if child != name and child not in expected:
                     expected.add(child)
                     pending.append(child)
@@ -344,7 +365,7 @@ def inspect_archives(root, source):
                 direct_names.append(match[1])
             direct = set(direct_names)
             assert len(direct) == len(direct_names), ("duplicate internal lock edge", name, record["name"])
-            assert direct == internal_dependencies(manifests[record["name"]], record["name"] == name), ("internal lock edge mismatch", name, record["name"])
+            assert direct == internal_dependencies(manifests[record["name"]], record["name"] == name, version), ("internal lock edge mismatch", name, record["name"])
         for dependency, record in actual.items():
             assert record["version"] == version and record["source"] == REGISTRY, (name, dependency)
             assert record["checksum"] == receipts[dependency]["sha256"], ("internal archive checksum mismatch", name, dependency)
@@ -354,7 +375,7 @@ def inspect_archives(root, source):
               "controller_sha": source, "published_source": plan["published_source"],
               "version": version, "tag": plan["tag"],
               "packages": [receipts[name] for name in plan["publish_order"]],
-              "published_anchors": [receipts[name] for name in sorted(PUBLISHED)],
+              "published_anchors": [receipts[name] for name in sorted(anchors_published)],
               "internal_lock_edges": edge_count}
     (canonical / "release-receipts.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
@@ -363,6 +384,7 @@ def inspect_archives(root, source):
 
 def read_receipts(root):
     plan = load_plan(root)
+    anchors_published = set(plan["published"])
     receipt = json.loads((root / "target/package/release-receipts.json").read_text(), object_pairs_hook=unique_object)
     assert receipt["controller_sha"] == receipt["source_sha"]
     assert receipt["published_source"] == plan["published_source"]
@@ -370,11 +392,11 @@ def read_receipts(root):
     assert receipt["source_tree"] == git(root, "rev-parse", "HEAD^{tree}")
     assert receipt["version"] == plan["version"] and receipt["tag"] == plan["tag"]
     assert [p["name"] for p in receipt["packages"]] == plan["publish_order"]
-    assert [p["name"] for p in receipt["published_anchors"]] == sorted(PUBLISHED)
+    assert [p["name"] for p in receipt["published_anchors"]] == sorted(anchors_published)
     for item in receipt["packages"] + receipt["published_anchors"]:
-        original = item["name"] in PUBLISHED
+        original = item["name"] in anchors_published
         assert item["version"] == plan["version"]
-        assert item["source_sha"] == (LEGACY["sha"] if original else receipt["source_sha"])
+        assert item["source_sha"] == (plan["published_source"]["sha"] if original else receipt["source_sha"])
         archive = root / ("target/published-anchors" if original else "target/package") / f"{item['name']}-{item['version']}.crate"
         data = archive.read_bytes()
         single_gzip(data)
@@ -385,13 +407,15 @@ def read_receipts(root):
 
 
 def preflight(root, require_all=False):
+    plan = load_plan(root)
+    anchors_published = set(plan["published"])
     receipt = read_receipts(root)
     statuses = {}
     for item in receipt["published_anchors"] + receipt["packages"]:
         name = item["name"]
         published = registry_version(name, item["version"])
         if published is None:
-            assert name not in PUBLISHED and not require_all, ("required registry version absent", name)
+            assert name not in anchors_published and not require_all, ("required registry version absent", name)
             statuses[name] = False
         else:
             assert published["checksum"] == item["sha256"], ("occupied registry checksum mismatch", name)
@@ -485,6 +509,7 @@ def main():
     command = sys.argv[1]
     if command != "publish":
         assert not any(os.environ.get(key) for key in TOKEN_KEYS), "publishing token reached a non-publishing step"
+    plan = load_plan(root)
     if command == "select":
         result = validate_selection(root, os.environ)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:

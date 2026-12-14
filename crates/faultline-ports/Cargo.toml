@@ -11,7 +11,7 @@ readme.workspace = true
 description = "Infrastructure port traits for faultline regression localization"
 
 [dependencies]
-faultline-types = { path = "../faultline-types", version = "0.0.1" }
+faultline-types = { path = "../faultline-types", version = "0.1.0" }
 
 [lints]
 workspace = true

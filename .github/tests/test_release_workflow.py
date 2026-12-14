@@ -178,7 +178,7 @@ class MixedReleaseContracts(unittest.TestCase):
         return self.inspect()
 
     def test_real_plan_keeps_nine_fresh_five_original_pins_and_distinct_tag(self):
-        actual = release.load_plan(HELPER.parents[2])
+        actual = release.load_plan(HELPER.parents[2], "0.0.1")
         self.assertEqual(actual["published"], REAL_ANCHOR_HASHES)
         self.assertEqual(actual["published_source"], {"sha": OLD_SOURCE, "tree": OLD_TREE,
                                                        "tag": "v0.0.1", "tag_object": OLD_TAG})
@@ -186,6 +186,16 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertEqual(len(actual["publish_order"]), 9)
         self.assertEqual(actual["version"], VERSION)
         self.assertEqual(actual["tag"], "faultline-rs-v0.0.1")
+        current = release.load_plan(HELPER.parents[2])
+        self.assertEqual(current["version"], release.workspace_version(HELPER.parents[2]))
+        self.assertEqual(current["version"], "0.1.0")
+        self.assertEqual(current["tag"], "faultline-rs-v0.1.0")
+        self.assertIsNone(current["published_source"])
+        self.assertEqual(current["published"], {})
+        self.assertEqual(set(current["publish_order"]), PUBLIC)
+        self.assertEqual(len(current["publish_order"]), len(PUBLIC))
+        packages = release.workspace_packages(HELPER.parents[2], current)
+        self.assertEqual(set(packages), PUBLIC | release.PRIVATE)
 
     def test_plan_rejects_wrong_inventory_duplicate_order_and_duplicate_json_fields(self):
         for mutate in [lambda p: p["publish_order"].append("faultline-fixtures"),
@@ -837,7 +847,7 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertNotIn("ref: refs/tags/v0.0.1", workflow)
         self.assertNotIn("workflow_dispatch:", workflow)
-        self.assertIn('tags: ["faultline-rs-v0.0.1"]', workflow)
+        self.assertIn('tags: ["faultline-rs-v0.0.1", "faultline-rs-v0.1.0"]', workflow)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("contents: read", workflow)
         contracts = min(index for index in [workflow.find("python3 .github/tests/test_release_workflow.py"),
@@ -897,7 +907,7 @@ class MixedReleaseContracts(unittest.TestCase):
                     pending[key] = name
             return running, pending, canceled
 
-        self.assertIn("tag-first", simulate("release-faultline-rs-0.0.1")[2])
+        self.assertIn("tag-first", simulate("release-faultline-rs")[2])
         running, pending, canceled = simulate(configured[1])
         self.assertIn("tag-first", running.values())
         self.assertIn("tag-second", pending.values())
@@ -927,7 +937,8 @@ class MixedReleaseContracts(unittest.TestCase):
             self.assertTrue("| Python: `" + name + "` |" in scenarios, "Missing Python scenario receipt: " + name)
         policy = tomllib.loads((repository / "policy/non-rust-allowlist.toml").read_text())
         covered = {item.get("path", item.get("glob")): item for item in policy["allow"]}
-        for path in (".github/scripts/release.py", ".github/release-0.0.1.json", ".github/tests/release_fixtures.py"):
+        for path in (".github/scripts/release.py", ".github/release-0.0.1.json",
+                     ".github/release-0.1.0.json", ".github/tests/release_fixtures.py"):
             self.assertIn(path, covered)
             self.assertEqual(covered[path]["owner"], "release/ci")
             self.assertTrue(covered[path]["covered_by"])
