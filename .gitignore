@@ -1,3 +1,5 @@
 /target
 /.faultline
 /faultline-report
+__pycache__/
+*.pyc
