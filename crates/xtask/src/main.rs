@@ -305,16 +305,19 @@ fn main() -> Result<()> {
 
             let root = xtask::scaffold::workspace_root()?;
 
-            // Step 1: Build mdBook (if mdbook is available) into a scratch
-            // directory under target/ so verification never mutates tracked
-            // book output or dirties the checkout. mdBook resolves a relative
-            // --dest-dir against the process cwd, and a Windows absolute path
-            // is misparsed as a URL, so use a repo-root relative path.
+            // Step 1: Build mdBook (if mdbook is available) into a nested
+            // scratch directory under target/ so verification never mutates
+            // tracked book output or dirties the checkout. External SUMMARY
+            // chapters (`../../patterns/...`) resolve two levels above the
+            // destination; nesting one level down keeps those side pages
+            // under ignored target/ too. mdBook resolves a relative --dest-dir
+            // against the process cwd, and a Windows absolute path is
+            // misparsed as a URL, so use a repo-root relative path.
             if tools::has_tool("mdbook") {
                 run_cmd(
                     "mdbook build",
                     "mdbook",
-                    &["build", "docs/book", "--dest-dir", "target/docs-book"],
+                    &["build", "docs/book", "--dest-dir", "target/docs-check/book"],
                 )?;
             } else {
                 println!("  mdbook not found, skipping book build");

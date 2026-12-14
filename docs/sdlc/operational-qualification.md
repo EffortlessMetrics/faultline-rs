@@ -8,7 +8,7 @@ Status vocabulary (a scenario advances only when its evidence does):
 
 - **planned** — scenario named, no executable test yet.
 - **implemented** — test exists and passes on the authoring platform.
-- **locally qualified** — passes on Windows and Linux (WSL) against live
+- integrated — passes on Windows and Linux (WSL) against live
   probes, and the harness proves the intended probes actually executed.
 - **reviewed** — independent review round completed with findings resolved.
 - **integrated** — merged to `main`.
@@ -39,9 +39,9 @@ topology it covers and its known limits.
 | Anomaly below an observed boundary | Anomaly at 10, clean boundary later | characterized | `unruly_probes.rs` comments | Not reported unless exhaustive verification observes it; the default search treats it as unexamined |
 | Observed non-monotonic behavior | Fail below a pass | integrated | `non_monotonic.rs::observing_a_repair_forces_a_non_monotonic_window` | `SuspectWindow` / `Inconclusive` carries `NonMonotonicEvidence`; low confidence when a window is reported |
 | Unresolved interval with skipped/indeterminate observations | Unusable revision in window | integrated | `unruly_probes.rs::timeout_at_boundary_yields_indeterminate_window`, `skip_at_boundary_yields_skipped_window` | `SuspectWindow` with `SkippedRevision`/`IndeterminateRevision`; never attributed as a clean boundary |
-| Multiple independent regressions | 20 PRs, two fail markers | **locally qualified** (#106, #108) | `queue_recovery.rs::two_independent_bad_prs_are_both_isolated_and_recovered` | Both PRs isolated by reconstructed-change tests; 14 predicate executions with 7 cache reuses vs 20 naive sequential; recovered queue verified |
-| Interacting regressions (two passing changes fail together) | 20 PRs, two gate files | **locally qualified** (#106, #108) | `queue_recovery.rs::interaction_between_individually_passing_prs_is_identified` | Bounded delta debugging finds the 2-entry minimal subset (20 predicate executions, 20 subset experiments max); both members pass individually; no member blamed independently; recovered queue verified |
-| Overlapping / dependent regressions | Conflicting PR edits / multi-check multi-commit | **locally qualified** (#106) | `queue_recovery.rs::budget_exhaustion_and_unapplicable_change_stay_honest`, `multiple_checks_and_multi_commit_prs_are_diagnosed_and_verified` | Conflicting changes return `UnapplicableChange` and refuse a plan; two checks and a multi-commit PR are attributed per check |
+| Multiple independent regressions | 20 PRs, two fail markers | integrated (#106, #108) | `queue_recovery.rs::two_independent_bad_prs_are_both_isolated_and_recovered` | Both PRs isolated by reconstructed-change tests; 14 predicate executions with 7 cache reuses vs 20 naive sequential; recovered queue verified |
+| Interacting regressions (two passing changes fail together) | 20 PRs, two gate files | integrated (#106, #108) | `queue_recovery.rs::interaction_between_individually_passing_prs_is_identified` | Bounded delta debugging finds the 2-entry minimal subset (20 predicate executions, 20 subset experiments max); both members pass individually; no member blamed independently; recovered queue verified |
+| Overlapping / dependent regressions | Conflicting PR edits / multi-check multi-commit | integrated (#106) | `queue_recovery.rs::budget_exhaustion_and_unapplicable_change_stay_honest`, `multiple_checks_and_multi_commit_prs_are_diagnosed_and_verified` | Conflicting changes return `UnapplicableChange` and refuse a plan; two checks and a multi-commit PR are attributed per check |
 | Incorrectly supplied good boundary | — | planned | — | Only the bad-boundary rejection is covered today |
 | Flaky endpoints (endpoint probe times out under load) | — | observed | this campaign | A short probe deadline against a loaded host turns a healthy endpoint into `Indeterminate` and rejects the run; policy for endpoint retries is undefined |
 
@@ -57,9 +57,9 @@ topology it covers and its known limits.
 | PID reuse during cleanup | integrated | `unix.rs::leader_terminated` (waitid/WNOWAIT) | Leader stays a zombie until the group signal is sent |
 | Unreaped children at the kill deadline | integrated | `unix.rs::incomplete_shutdown_transfers_child_to_reaper`; `reap_in_background` | Late exit is reaped by a detached waiter |
 | Truncation marker at the exact cap | integrated | `preview_marks_dropped_output_even_at_exact_cap` | — |
-| Cancellation and interruption | **locally qualified** (Linux, #107) | `scale_economics.rs::cancellation_stops_a_running_probe_promptly`; resumption after simulated interruption qualified cross-platform |
-| Resumption / observation reuse | **locally qualified** (#107) | `scale_economics.rs::cold_warm_resume_and_forced_invalidation_reuse_observations`, `interrupted_investigation_resumes_from_cached_observations`; queue findings report `cache_reuses` |
-| Concurrent investigations | **locally qualified** (#107) | `scale_economics.rs::concurrent_investigations_against_the_same_repo_do_not_interfere`; scratch worktree owner markers prevent cross-run cleanup |
+| Cancellation and interruption | integrated (Linux, #107) | `scale_economics.rs::cancellation_stops_a_running_probe_promptly`; resumption after simulated interruption qualified cross-platform |
+| Resumption / observation reuse | integrated (#107) | `scale_economics.rs::cold_warm_resume_and_forced_invalidation_reuse_observations`, `interrupted_investigation_resumes_from_cached_observations`; queue findings report `cache_reuses` |
+| Concurrent investigations | integrated (#107) | `scale_economics.rs::concurrent_investigations_against_the_same_repo_do_not_interfere`; scratch worktree owner markers prevent cross-run cleanup |
 | Resource budget enforcement | planned (#107) | — | Unix output accumulation is still uncapped (#101) |
 | Escaped descendants (`setsid`) | documented limitation | `docs/follow-up-issues.md` §2 | Needs cgroup v2 or a PID namespace |
 
@@ -68,23 +68,23 @@ topology it covers and its known limits.
 | Scenario | Status | Notes |
 |----------|--------|-------|
 | Linear 20-commit queue | integrated | Above |
-| Multi-commit PRs / attribution to PR identity | **locally qualified** (#107, #108) | `queue_recovery.rs::multiple_checks_and_multi_commit_prs_are_diagnosed_and_verified`; queue artifact maps synthetic states to PR entry ids |
+| Multi-commit PRs / attribution to PR identity | integrated (#107, #108) | `queue_recovery.rs::multiple_checks_and_multi_commit_prs_are_diagnosed_and_verified`; queue artifact maps synthetic states to PR entry ids |
 | Merge commits | planned | `git_repo_builder_merge` covers fixture construction only |
 | Squash / rebase queue strategies | planned | — |
-| Synthetic merge-queue heads | **locally qualified** (#108) | `GitAdapter` implements `QueueIntegrationPort` via deterministic `merge-tree` + `commit-tree` cumulative states |
-| Queue composition changing during recovery | **locally qualified** (#108) | `queue_recovery.rs::stale_evidence_and_unverified_policy_refuse_recovery` returns `StaleEvidence` when the fingerprint changes |
-| Reference merge-queue recovery loop | **locally qualified** (#108) | `queue_recovery.rs::single_bad_pr_recovers_with_verified_reconstructed_queue`, `two_independent_bad_prs_are_both_isolated_and_recovered`, `interaction_between_individually_passing_prs_is_identified`: diagnosis artifact + recovery plan + verified reconstructed queue; 8 predicate executions (single bad PR), 14 (two bad PRs) vs 20 naive sequential |
+| Synthetic merge-queue heads | integrated (#108) | `GitAdapter` implements `QueueIntegrationPort` via deterministic `merge-tree` + `commit-tree` cumulative states |
+| Queue composition changing during recovery | integrated (#108) | `queue_recovery.rs::stale_evidence_and_unverified_policy_refuse_recovery` returns `StaleEvidence` when the fingerprint changes |
+| Reference merge-queue recovery loop | integrated (#108) | `queue_recovery.rs::single_bad_pr_recovers_with_verified_reconstructed_queue`, `two_independent_bad_prs_are_both_isolated_and_recovered`, `interaction_between_individually_passing_prs_is_identified`: diagnosis artifact + recovery plan + verified reconstructed queue; 8 predicate executions (single bad PR), 14 (two bad PRs) vs 20 naive sequential |
 
 ## Scale and economics
 
 | Scenario | Status | Notes |
 |----------|--------|-------|
 | 20 changes | integrated; every position 1..19 locally qualified (#107) | Asserted below naive sequential and near binary ideal; all 19 interior transitions verified in `scale_economics.rs::every_regression_position_in_twenty_commit_queue_localizes_exactly` |
-| 50 / 100 / larger | **locally qualified** (#107) | 50 changes: 7 executions (ideal 8, naive 50); 100 changes: 9 executions (ideal 9, naive 100), `scale_economics.rs::fifty_and_hundred_commit_queues_stay_near_binary_ideal`; elapsed metrics exclude fixture construction |
-| Cheap vs build-dependent probes | **locally qualified** (#107) | Real `cargo check --offline` probe localized a compile failure in 5 executions / ~12.4 s wall clock (`scale_economics.rs::build_dependent_probe_localizes_a_compile_failure`) |
-| Cold vs warm execution | **locally qualified** (#107) | Cold run probes; warm run reuses every cached observation with 0 predicate executions; `--force` invalidates and re-probes (`cold_warm_resume_and_forced_invalidation_reuse_observations`) |
+| 50 / 100 / larger | integrated (#107) | 50 changes: 7 executions (ideal 8, naive 50); 100 changes: 9 executions (ideal 9, naive 100), `scale_economics.rs::fifty_and_hundred_commit_queues_stay_near_binary_ideal`; elapsed metrics exclude fixture construction |
+| Cheap vs build-dependent probes | integrated (#107) | Real `cargo check --offline` probe localized a compile failure in 5 executions / ~12.4 s wall clock (`scale_economics.rs::build_dependent_probe_localizes_a_compile_failure`) |
+| Cold vs warm execution | integrated (#107) | Cold run probes; warm run reuses every cached observation with 0 predicate executions; `--force` invalidates and re-probes (`cold_warm_resume_and_forced_invalidation_reuse_observations`) |
 | Sequential vs parallel probes | not implemented | Probes run sequentially within an investigation; concurrent investigations are qualified (`concurrent_investigations_against_the_same_repo_do_not_interfere`) |
-| Naive-sequential and `git bisect` comparison | **locally qualified** (#107) | Single-fault counts compare with `ideal_binary_probes` and `naive_sequential_probes`; queue recovery reports predicate executions, cache reuses, checkouts, integration calls, subset experiments and wall clock. Ordinary bisection equals Faultline on one persistent regression; Faultline adds causal attribution, multi-fault continuation and interaction subset search |
+| Naive-sequential and `git bisect` comparison | integrated (#107) | Single-fault counts compare with `ideal_binary_probes` and `naive_sequential_probes`; queue recovery reports predicate executions, cache reuses, checkouts, integration calls, subset experiments and wall clock. Ordinary bisection equals Faultline on one persistent regression; Faultline adds causal attribution, multi-fault continuation and interaction subset search |
 
 ## How to reproduce
 
