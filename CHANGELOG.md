@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Fixed
+
+- Use the full Windows SDK `JOBOBJECT_BASIC_LIMIT_INFORMATION` layout (`PriorityClass`, `SchedulingClass`) with compile-time size/offset assertions, prove native job assignment in a regression test, and exercise the `taskkill` fallback separately instead of letting it mask job-setup failures.
+- Keep Unix probe-group lifetime independent of pipe EOF: observe leader exit with `waitid(WNOWAIT)`, signal the owned group unconditionally, then reap, so a descendant that closes both streams cannot keep mutating the checkout.
+- Keep the truncation marker when a captured stream is dropped at exactly the cap, retry interrupted reads, drain already-queued stderr at the shared drain deadline, hand unreaped probe children to a late reaper, and require a successful `tasklist` lookup before accepting descendant exit.
+- Reserve observation sequence indices before probing and fail with `Domain` on exhaustion instead of wrapping and reordering resume state.
+- Parse `\u{...}` and escaped-apostrophe character literals structurally in the scenario scanner so long escapes or `'\''` cannot hide real tests.
+- Extend the qualification fixtures with timeout, skip, and deterministic flaky marks, add unruly-probe scenarios, and record the repaired-regression misattribution as a tracked limitation (#103) rather than papering over it.
+- Renew the 58 no-panic baseline allowances (faultline-rs maintainers) through 2027-03-31; burn-down remains tracked in [#54](https://github.com/EffortlessMetrics/faultline-rs/issues/54).
+- Update `serde_json` to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650, and RUSTSEC-2026-0659.
+- Bound probe output capture, return promptly when a grandchild holds probe pipes open, kill the probe process group on Unix timeout, and close probe stdin.
+- Reject zero or excessive `--timeout-seconds`, `--max-probes`, and `--retries` values at the CLI and in `FaultlineApp`.
+- Stop reproduction scripts from injecting lines through newlines in invalid env keys.
+- Strip the Windows verbatim (`\\?\`) prefix from canonicalized repository roots so `git worktree` operations work on Windows checkouts.
+- Return the group leader's verdict promptly on Linux when detached descendants hold probe pipes open (bounded post-exit grace, stragglers terminated) instead of burning the full probe timeout and reporting a timeout for a completed predicate.
+- Map invalid-input and clap parse errors to exit code 4 as documented, keeping execution failures at 2.
+- Make the scenario atlas ignore test-shaped text inside string literals, remove phantom index entries, and catalogue the real tests.
+- Add `faultline-loader` to the crate map, correct stale crate dependencies, and run extended CI on `faultline-rs-v*` tags.
+- Bound the probe reader channel and each drain pass, kill the probe process tree on Windows timeouts, validate probe flags before subcommand dispatch, and keep stray execution I/O errors at exit code 2.
+- Teach the scenario scanner nested block comments and byte strings, and share the probe bound constants between the CLI and the app layer.
+- Contain Windows probe descendants in a kill-on-close Job Object with a bounded `taskkill` fallback, bound every probe kill and wait path (including pipe-capture failures), and share the post-exit drain grace between stdout and stderr in alternating quanta so a held-open pipe cannot starve the other stream.
+- Teach the scenario scanner C and raw C string literals, same-line `#[test] fn` and `pub`/`pub(...) fn` declarations, and identifier-prefix guards for prefixed literals; drop the redundant `proptest!` body scan whose only unique matches were false positives on helpers.
+- Add an operational qualification suite (`faultline-qual`) with deterministic queue fixtures (`QueueFixtureBuilder`): 20-commit single-regression bisections assert exact attribution, probe budgets, and timing.
+
 ### Changed
 
 - Rename the public CLI package and executable to `faultline-rs`; align clap help, diagnostic prefixes and current installation guidance while preserving all thirteen supporting library package names.

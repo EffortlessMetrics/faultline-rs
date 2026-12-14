@@ -2,6 +2,8 @@
 
 Five-way cross-reference mapping requirements to ADRs, BDD scenarios, fixtures, and artifacts.
 
+Requirement numbers are scoped to their section: each section maps a different requirement set, so the same number in two sections names two different requirements of those sets. Read every ID together with its section heading.
+
 ---
 
 ## Core Localization Requirements

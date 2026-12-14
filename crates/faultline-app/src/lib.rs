@@ -3,8 +3,9 @@ use faultline_localization::LocalizationSession;
 use faultline_ports::{CheckoutPort, HistoryPort, ProbePort, RunStorePort};
 use faultline_surface::SurfaceAnalyzer;
 use faultline_types::{
-    AnalysisReport, AnalysisRequest, FaultlineError, ProbeObservation, ReproductionCapsule, Result,
-    RunHandle, compute_flake_signal, now_epoch_seconds,
+    AnalysisReport, AnalysisRequest, FaultlineError, MAX_PROBE_RETRIES, MAX_PROBE_TIMEOUT_SECONDS,
+    ProbeObservation, ReproductionCapsule, Result, RunHandle, compute_flake_signal,
+    now_epoch_seconds,
 };
 
 /// Options controlling the behavior of `FaultlineApp::localize`.
@@ -58,6 +59,32 @@ impl<'a> FaultlineApp<'a> {
         request: AnalysisRequest,
         options: LocalizeOptions,
     ) -> Result<LocalizedRun> {
+        // Defence in depth behind the CLI bounds: library callers get the
+        // same limits, so a huge retry count cannot abort on allocation
+        // and a zero probe budget cannot be silently bypassed.
+        if request.policy.flake_policy.retries > MAX_PROBE_RETRIES {
+            return Err(FaultlineError::InvalidInput(format!(
+                "retries {} exceeds maximum of {MAX_PROBE_RETRIES}",
+                request.policy.flake_policy.retries
+            )));
+        }
+        if request.policy.max_probes == 0 {
+            return Err(FaultlineError::InvalidInput(
+                "max_probes must be at least 1".to_string(),
+            ));
+        }
+        let timeout_seconds = request.probe.timeout_seconds();
+        if timeout_seconds == 0 || timeout_seconds > MAX_PROBE_TIMEOUT_SECONDS {
+            return Err(FaultlineError::InvalidInput(format!(
+                "timeout_seconds {timeout_seconds} must be between 1 and {MAX_PROBE_TIMEOUT_SECONDS}"
+            )));
+        }
+        let stability_threshold = request.policy.flake_policy.stability_threshold;
+        if !(0.0..=1.0).contains(&stability_threshold) {
+            return Err(FaultlineError::InvalidInput(format!(
+                "stability_threshold {stability_threshold} must be between 0.0 and 1.0"
+            )));
+        }
         // --fresh: get the run handle first to know the root, then delete and re-create
         if options.fresh {
             // First prepare to discover the run directory path
@@ -84,7 +111,10 @@ impl<'a> FaultlineApp<'a> {
         let mut next_sequence_index: u64 = if cached.is_empty() {
             0
         } else {
-            cached.iter().map(|o| o.sequence_index).max().unwrap_or(0) + 1
+            let max_index = cached.iter().map(|o| o.sequence_index).max().unwrap_or(0);
+            max_index.checked_add(1).ok_or_else(|| {
+                FaultlineError::Domain("cached sequence_index overflow".to_string())
+            })?
         };
         for observation in cached {
             session.record(observation)?;
@@ -119,6 +149,8 @@ impl<'a> FaultlineApp<'a> {
                 break;
             };
 
+            let sequence_index = reserve_sequence_index(&mut next_sequence_index)?;
+
             let observation = if retries > 0 {
                 // Flake-aware: probe 1 + retries times, compute FlakeSignal
                 let total_attempts = 1 + retries as usize;
@@ -137,8 +169,7 @@ impl<'a> FaultlineApp<'a> {
             };
 
             let mut observation = observation;
-            observation.sequence_index = next_sequence_index;
-            next_sequence_index += 1;
+            observation.sequence_index = sequence_index;
 
             // Full-log persistence: if stdout/stderr was truncated, save full logs
             self.persist_truncated_logs(&run, &observation);
@@ -238,6 +269,8 @@ impl<'a> FaultlineApp<'a> {
             let retries = request.policy.flake_policy.retries;
             let stability_threshold = request.policy.flake_policy.stability_threshold;
 
+            let sequence_index = reserve_sequence_index(next_sequence_index)?;
+
             let observation = if retries > 0 {
                 let total_attempts = 1 + retries as usize;
                 let mut results: Vec<faultline_types::ProbeObservation> =
@@ -254,8 +287,7 @@ impl<'a> FaultlineApp<'a> {
             };
 
             let mut observation = observation;
-            observation.sequence_index = *next_sequence_index;
-            *next_sequence_index += 1;
+            observation.sequence_index = sequence_index;
 
             // Full-log persistence for boundary probes
             self.persist_truncated_logs(run, &observation);
@@ -359,6 +391,21 @@ impl<'a> FaultlineApp<'a> {
             ObservationClass::Indeterminate
         }
     }
+}
+
+/// Reserve the next observation sequence index before running a probe.
+///
+/// Sequence indices order observations for deterministic reporting and for
+/// resume, so they must never wrap. Reserving up front means a probe is not
+/// executed at all when its result could not be indexed; the run fails with
+/// `Domain` instead of saving an observation that would sort ahead of a
+/// cached one.
+fn reserve_sequence_index(next: &mut u64) -> Result<u64> {
+    let reserved = *next;
+    *next = reserved.checked_add(1).ok_or_else(|| {
+        FaultlineError::Domain("observation sequence_index exhausted".to_string())
+    })?;
+    Ok(reserved)
 }
 
 #[cfg(test)]
@@ -1585,5 +1632,22 @@ mod tests {
             "c2 should be unstable (2/3 < 1.0 threshold)"
         );
         Ok(())
+    }
+
+    #[test]
+    fn reserve_sequence_index_refuses_to_wrap() {
+        let mut next = 41u64;
+        assert_eq!(reserve_sequence_index(&mut next).ok(), Some(41));
+        assert_eq!(next, 42);
+
+        // At the last representable index the cursor cannot advance; the
+        // allocator must fail before a probe runs, not wrap to zero and let
+        // the next observation sort ahead of cached ones.
+        let mut exhausted = u64::MAX;
+        assert!(matches!(
+            reserve_sequence_index(&mut exhausted),
+            Err(FaultlineError::Domain(_))
+        ));
+        assert_eq!(exhausted, u64::MAX);
     }
 }

@@ -29,7 +29,7 @@ impl fmt::Display for ProbeKind {
             ProbeKind::PerfThreshold => "perf-threshold",
             ProbeKind::Custom => "custom",
         };
-        write!(f, "{}", value)
+        write!(f, "{value}")
     }
 }
 
@@ -74,7 +74,7 @@ impl fmt::Display for AmbiguityReason {
             AmbiguityReason::NeedsMoreProbes => "needs more probes",
             AmbiguityReason::MaxProbesExhausted => "max probes exhausted",
         };
-        write!(f, "{}", text)
+        write!(f, "{text}")
     }
 }
 

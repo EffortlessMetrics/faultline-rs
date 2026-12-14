@@ -9,7 +9,6 @@ use faultline_types::{
     AnalysisRequest, FaultlineError, FlakePolicy, HistoryMode, LocalizationOutcome, ProbeSpec,
     RedactionPolicy, RevisionSpec, RunComparison, SearchPolicy, ShellKind,
 };
-use std::io;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -189,6 +188,25 @@ enum Commands {
     },
 }
 
+/// Map an error to the documented operator exit code: invalid input
+/// (bad flags, invalid boundaries) is 4, everything else is 2. Only
+/// domain InvalidInput/InvalidBoundary errors count as bad input; a
+/// plain io error from execution stays an execution error even when
+/// its kind happens to be InvalidInput.
+fn operator_code_for_error(err: &(dyn std::error::Error + 'static)) -> OperatorCode {
+    let faultline_invalid = err.downcast_ref::<FaultlineError>().is_some_and(|e| {
+        matches!(
+            e,
+            FaultlineError::InvalidInput(_) | FaultlineError::InvalidBoundary(_)
+        )
+    });
+    if faultline_invalid {
+        OperatorCode::InvalidInput
+    } else {
+        OperatorCode::ExecutionError
+    }
+}
+
 fn main() {
     match try_main() {
         Ok(code) => {
@@ -197,16 +215,13 @@ fn main() {
         Err(err) => {
             // InvalidBoundary errors already have detailed output from try_main;
             // other errors get a generic prefix
-            let exit_code = if err
+            let already_reported = err
                 .downcast_ref::<FaultlineError>()
-                .is_some_and(|e| matches!(e, FaultlineError::InvalidBoundary(_)))
-            {
-                exit_code_for_operator_code(OperatorCode::InvalidInput)
-            } else {
+                .is_some_and(|e| matches!(e, FaultlineError::InvalidBoundary(_)));
+            if !already_reported {
                 eprintln!("faultline-rs: {err}");
-                exit_code_for_operator_code(OperatorCode::ExecutionError)
-            };
-            std::process::exit(exit_code);
+            }
+            std::process::exit(exit_code_for_operator_code(operator_code_for_error(&*err)));
         }
     }
 }
@@ -235,71 +250,96 @@ enum ProbeCommand {
     Exec(String),
 }
 
-fn select_probe_command(cmd: Option<String>, program: Option<String>) -> io::Result<ProbeCommand> {
+fn select_probe_command(
+    cmd: Option<String>,
+    program: Option<String>,
+) -> std::result::Result<ProbeCommand, FaultlineError> {
     match (cmd, program) {
         (Some(script), None) => Ok(ProbeCommand::Shell(script)),
         (None, Some(program)) => Ok(ProbeCommand::Exec(program)),
-        (Some(_), Some(_)) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "only one of --cmd or --program is allowed",
+        (Some(_), Some(_)) => Err(FaultlineError::InvalidInput(
+            "only one of --cmd or --program is allowed".to_string(),
         )),
-        (None, None) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "one of --cmd or --program is required",
+        (None, None) => Err(FaultlineError::InvalidInput(
+            "one of --cmd or --program is required".to_string(),
         )),
     }
 }
 
-fn validate_run_mode(resume: bool, force: bool, fresh: bool) -> Result<(), io::Error> {
+fn validate_run_mode(
+    resume: bool,
+    force: bool,
+    fresh: bool,
+) -> std::result::Result<(), FaultlineError> {
     if resume && force {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--resume and --force are mutually exclusive",
+        return Err(FaultlineError::InvalidInput(
+            "--resume and --force are mutually exclusive".to_string(),
         ));
     }
     if resume && fresh {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--resume and --fresh are mutually exclusive",
+        return Err(FaultlineError::InvalidInput(
+            "--resume and --fresh are mutually exclusive".to_string(),
         ));
     }
     if force && fresh {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--force and --fresh are mutually exclusive",
+        return Err(FaultlineError::InvalidInput(
+            "--force and --fresh are mutually exclusive".to_string(),
         ));
     }
     Ok(())
 }
 
-fn parse_env_vars(envs: &[String]) -> io::Result<Vec<(String, String)>> {
+fn parse_env_vars(envs: &[String]) -> std::result::Result<Vec<(String, String)>, FaultlineError> {
     let mut pairs = Vec::with_capacity(envs.len());
     for entry in envs {
         let (key, value) = entry.split_once('=').ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid --env value '{}': expected KEY=VALUE format", entry),
-            )
+            FaultlineError::InvalidInput(format!(
+                "invalid --env value '{entry}': expected KEY=VALUE format"
+            ))
         })?;
         pairs.push((key.to_owned(), value.to_owned()));
     }
     Ok(pairs)
 }
 
-fn parse_shell(shell: Option<&str>) -> io::Result<ShellKind> {
+fn parse_shell(shell: Option<&str>) -> std::result::Result<ShellKind, FaultlineError> {
     match shell {
         None => Ok(ShellKind::Default),
         Some("sh") => Ok(ShellKind::PosixSh),
         Some("cmd") => Ok(ShellKind::Cmd),
         Some("powershell") => Ok(ShellKind::PowerShell),
-        Some(s) => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "invalid --shell '{}': expected one of sh, cmd, powershell",
-                s
-            ),
-        )),
+        Some(s) => Err(FaultlineError::InvalidInput(format!(
+            "invalid --shell '{s}': expected one of sh, cmd, powershell"
+        ))),
     }
+}
+
+pub(crate) const MAX_RETRIES: u32 = faultline_types::MAX_PROBE_RETRIES;
+pub(crate) const MAX_TIMEOUT_SECONDS: u64 = faultline_types::MAX_PROBE_TIMEOUT_SECONDS;
+
+/// Bound the probe-driving flags so a typo cannot start an effectively
+/// unbounded run or abort on a huge retry allocation.
+fn validate_probe_bounds(
+    timeout_seconds: u64,
+    max_probes: usize,
+    retries: u32,
+) -> std::result::Result<(), FaultlineError> {
+    if timeout_seconds == 0 || timeout_seconds > MAX_TIMEOUT_SECONDS {
+        return Err(FaultlineError::InvalidInput(format!(
+            "invalid --timeout-seconds '{timeout_seconds}': must be between 1 and {MAX_TIMEOUT_SECONDS}"
+        )));
+    }
+    if max_probes == 0 {
+        return Err(FaultlineError::InvalidInput(
+            "invalid --max-probes '0': must be at least 1".to_string(),
+        ));
+    }
+    if retries > MAX_RETRIES {
+        return Err(FaultlineError::InvalidInput(format!(
+            "invalid --retries '{retries}': must be at most {MAX_RETRIES}"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_stability_threshold(value: f64) -> std::result::Result<(), FaultlineError> {
@@ -313,13 +353,34 @@ fn validate_stability_threshold(value: f64) -> std::result::Result<(), Faultline
 }
 
 fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    // Parse errors are bad invocations (exit 4), not execution failures;
+    // help and version are successful exits (0).
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                err.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = err.print();
+                return Ok(0);
+            }
+            // clap prints argument errors to stderr itself.
+            let _ = err.print();
+            return Ok(exit_code_for_operator_code(OperatorCode::InvalidInput));
+        }
+    };
 
     // Construct redaction policy from CLI flags
     let policy = RedactionPolicy {
         redact_env: !cli.unsafe_include_env,
         scrub_secrets: !cli.unsafe_include_output,
     };
+
+    // Validate probe bounds before dispatch so top-level flags are
+    // rejected even when a subcommand follows them.
+    validate_probe_bounds(cli.timeout_seconds, cli.max_probes, cli.retries)?;
 
     // Dispatch subcommands
     if let Some(command) = cli.command {
@@ -351,17 +412,11 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
 
     // Default: localize flow (requires --good and --bad)
     let good = cli.good.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--good is required for localization",
-        )
+        FaultlineError::InvalidInput("--good is required for localization".into())
     })?;
-    let bad = cli.bad.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "--bad is required for localization",
-        )
-    })?;
+    let bad = cli
+        .bad
+        .ok_or_else(|| FaultlineError::InvalidInput("--bad is required for localization".into()))?;
 
     let command = select_probe_command(cli.cmd, cli.program)?;
     validate_run_mode(cli.resume, cli.force, cli.fresh)?;
@@ -370,13 +425,10 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     validate_stability_threshold(cli.stability_threshold)?;
 
     let probe_kind = cli.kind.parse::<ProbeKind>().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "invalid --kind '{}': expected one of build, test, lint, perf-threshold, custom",
-                cli.kind
-            ),
-        )
+        FaultlineError::InvalidInput(format!(
+            "invalid --kind '{}': expected one of build, test, lint, perf-threshold, custom",
+            cli.kind
+        ))
     })?;
 
     let probe = match command {
@@ -1018,6 +1070,48 @@ mod tests {
     }
 
     #[test]
+    fn probe_bounds_accept_defaults() {
+        assert!(validate_probe_bounds(300, 64, 0).is_ok());
+        assert!(validate_probe_bounds(1, 1, MAX_RETRIES).is_ok());
+        assert!(validate_probe_bounds(MAX_TIMEOUT_SECONDS, 64, 0).is_ok());
+    }
+
+    #[test]
+    fn probe_bounds_reject_unbounded_values() {
+        assert!(validate_probe_bounds(0, 64, 0).is_err());
+        assert!(validate_probe_bounds(MAX_TIMEOUT_SECONDS + 1, 64, 0).is_err());
+        assert!(validate_probe_bounds(300, 0, 0).is_err());
+        assert!(validate_probe_bounds(300, 64, MAX_RETRIES + 1).is_err());
+        assert!(validate_probe_bounds(300, 64, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn invalid_input_errors_map_to_exit_four() {
+        // A plain io error is an execution failure even when its kind
+        // is InvalidInput; only domain invalid-input errors map to 4.
+        let io_err = std::io::Error::new(std::io::ErrorKind::InvalidInput, "store failed");
+        assert_eq!(
+            exit_code_for_operator_code(operator_code_for_error(&io_err)),
+            2
+        );
+        let domain_err = FaultlineError::InvalidInput("bad flag".into());
+        assert_eq!(
+            exit_code_for_operator_code(operator_code_for_error(&domain_err)),
+            4
+        );
+        let boundary_err = FaultlineError::InvalidBoundary("bad boundary".into());
+        assert_eq!(
+            exit_code_for_operator_code(operator_code_for_error(&boundary_err)),
+            4
+        );
+        let exec_err = FaultlineError::Probe("probe failed".into());
+        assert_eq!(
+            exit_code_for_operator_code(operator_code_for_error(&exec_err)),
+            2
+        );
+    }
+
+    #[test]
     fn help_output_describes_all_flags() -> Result<(), Box<dyn std::error::Error>> {
         let mut cmd = Cli::command();
         let mut buf = Vec::new();
@@ -1206,7 +1300,7 @@ mod tests {
     // --- --env validation tests ---
 
     #[test]
-    fn accepts_valid_env_vars() -> io::Result<()> {
+    fn accepts_valid_env_vars() -> Result<(), FaultlineError> {
         let pairs = parse_env_vars(&[
             "FOO=bar".into(),
             "BAZ=123".into(),
@@ -1226,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_env_var_with_equals_in_value() -> io::Result<()> {
+    fn accepts_env_var_with_equals_in_value() -> Result<(), FaultlineError> {
         assert_eq!(
             parse_env_vars(&["FOO=bar=baz".into()])?,
             [("FOO".into(), "bar=baz".into())]
@@ -1245,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_empty_env_list() -> io::Result<()> {
+    fn accepts_empty_env_list() -> Result<(), FaultlineError> {
         assert!(parse_env_vars(&[])?.is_empty());
         Ok(())
     }
@@ -1253,7 +1347,7 @@ mod tests {
     // --- --shell validation tests ---
 
     #[test]
-    fn accepts_valid_shell_kinds() -> io::Result<()> {
+    fn accepts_valid_shell_kinds() -> Result<(), FaultlineError> {
         assert_eq!(parse_shell(Some("sh"))?, ShellKind::PosixSh);
         assert_eq!(parse_shell(Some("cmd"))?, ShellKind::Cmd);
         assert_eq!(parse_shell(Some("powershell"))?, ShellKind::PowerShell);
@@ -1261,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_no_shell() -> io::Result<()> {
+    fn accepts_no_shell() -> Result<(), FaultlineError> {
         assert_eq!(parse_shell(None)?, ShellKind::Default);
         Ok(())
     }

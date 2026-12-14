@@ -198,5 +198,6 @@ cargo insta review
 | Behavior Map | [docs/scenarios/behavior_map.md](docs/scenarios/behavior_map.md) | Requirement → test → fixture → artifact |
 | Pattern Catalog | [docs/patterns/catalog.md](docs/patterns/catalog.md) | 10 named patterns governing the repo |
 | Verification Matrix | [docs/verification-matrix.md](docs/verification-matrix.md) | Per-crate verification techniques |
+| Operational Qualification | [docs/sdlc/operational-qualification.md](docs/sdlc/operational-qualification.md) | Merge-queue scenarios, platforms, status, and known limits |
 | Architecture | [docs/architecture.md](docs/architecture.md) | Hexagonal architecture and crate boundaries |
 | Architecture Handbook | [docs/handbook/README.md](docs/handbook/README.md) | Entry point for architecture understanding |

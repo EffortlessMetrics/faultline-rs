@@ -2,7 +2,7 @@
 
 ## High-level shape
 
-faultline follows a hexagonal (ports-and-adapters) architecture. Two pure domain crates own all business logic. Four port traits define the outbound boundary. Six infrastructure adapters implement those ports or provide export functionality. One shared infrastructure helper crate (`faultline-loader`) provides report loading for entry-point crates. One application crate orchestrates the use-case lifecycle. One CLI crate provides the operator entry point.
+faultline follows a hexagonal (ports-and-adapters) architecture. Four pure domain crates own all business logic. Four port traits define the outbound boundary. Six infrastructure adapters implement those ports or provide export functionality. One shared infrastructure helper crate (`faultline-loader`) provides report loading for entry-point crates. One application crate orchestrates the use-case lifecycle. One CLI crate provides the operator entry point.
 
 ```text
 faultline-rs (+reproduce, +diff-runs, +export-markdown)

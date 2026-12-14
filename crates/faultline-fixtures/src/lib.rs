@@ -2,7 +2,7 @@ pub mod arb;
 pub mod fallible;
 pub mod secrets;
 
-use faultline_types::{CommitId, RevisionSequence};
+use faultline_types::{CommitId, RevisionSequence, ShellKind};
 use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
@@ -141,6 +141,169 @@ impl GitRepoBuilder {
         })
     }
 }
+
+// ---------------------------------------------------------------------------
+// QueueFixtureBuilder — deterministic multi-commit queues with known ground truth
+// ---------------------------------------------------------------------------
+
+/// How one queue position behaves under the standard marker predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueMark {
+    Pass,
+    Fail,
+    /// The predicate hangs (sleeps long past any sane probe timeout):
+    /// ground truth is an indeterminate, timed-out observation.
+    Timeout,
+    /// The predicate exits 125: ground truth is a skipped observation.
+    Skip,
+    /// The predicate follows the deterministic flaky pattern (see
+    /// [`FLAKY_STATE_ENV`]): ground truth is an unstable observation.
+    Flaky,
+}
+
+impl QueueMark {
+    fn marker_content(self) -> &'static str {
+        match self {
+            QueueMark::Pass => "pass\n",
+            QueueMark::Fail => "fail\n",
+            QueueMark::Timeout => "timeout\n",
+            QueueMark::Skip => "skip\n",
+            QueueMark::Flaky => "flaky\n",
+        }
+    }
+}
+
+/// A built linear queue: real commits in a real repository, oldest first.
+pub struct QueueFixture {
+    pub dir: TempDir,
+    pub commits: Vec<CommitId>,
+    /// Ground truth for single-regression queues: index of the first `Fail`.
+    /// `None` when the queue has no failing position.
+    pub first_failing: Option<usize>,
+}
+
+/// Builds a linear queue where each commit writes a marker file whose
+/// content is determined by that position's mark. The standard predicate
+/// ([`queue_predicate_script`]) exits 0 on `pass`, 1 on `fail`, hangs on
+/// `timeout`, and exits 125 on `skip` (a missing marker counts as failure,
+/// so an untestable checkout never reads as passing), giving a
+/// deterministic oracle for every position.
+pub struct QueueFixtureBuilder {
+    marks: Vec<QueueMark>,
+    marker_path: String,
+}
+
+impl QueueFixtureBuilder {
+    /// Single deterministic regression: positions `[0, failing_from)` pass,
+    /// positions `[failing_from, n)` fail.
+    pub fn single_regression(n: usize, failing_from: usize) -> Self {
+        let marks = (0..n)
+            .map(|i| {
+                if i < failing_from {
+                    QueueMark::Pass
+                } else {
+                    QueueMark::Fail
+                }
+            })
+            .collect();
+        Self {
+            marks,
+            marker_path: "queue-marker.txt".to_string(),
+        }
+    }
+
+    /// Custom per-position marks.
+    pub fn custom(marks: Vec<QueueMark>) -> Self {
+        Self {
+            marks,
+            marker_path: "queue-marker.txt".to_string(),
+        }
+    }
+
+    /// Override the marker file path.
+    pub fn marker_path(mut self, path: &str) -> Self {
+        self.marker_path = path.to_string();
+        self
+    }
+
+    /// Marker path used by this builder.
+    pub fn marker(&self) -> &str {
+        &self.marker_path
+    }
+
+    /// Build the real repository. positional ground truth travels in the
+    /// returned fixture; failures are I/O or git errors, never panics.
+    pub fn build(self) -> Result<QueueFixture, String> {
+        let mut builder = GitRepoBuilder::new()?;
+        for (i, mark) in self.marks.iter().enumerate() {
+            builder = builder.commit(
+                &format!("queue position {i}"),
+                vec![FileOp::Write {
+                    path: self.marker_path.clone(),
+                    content: mark.marker_content().to_string(),
+                }],
+            );
+        }
+        let repo = builder.build()?;
+        let first_failing = self.marks.iter().position(|m| *m == QueueMark::Fail);
+        Ok(QueueFixture {
+            dir: repo.dir,
+            commits: repo.commits,
+            first_failing,
+        })
+    }
+}
+
+/// Predicate script implementing the marker oracle: exits 0 on `pass`,
+/// 1 on `fail` (missing file counts as failure), hangs past any sane
+/// probe timeout on `timeout`, exits 125 on `skip`, and follows the
+/// deterministic flaky pattern on `flaky` (see [`FLAKY_STATE_ENV`]).
+/// Single-quotes the marker path for sh and PowerShell; paths containing
+/// a single quote are not supported. The `Cmd` variant implements only the
+/// `pass`/`fail` marks: `timeout`, `skip`, and `flaky` marks read as plain
+/// failures under `Cmd`, so queue scenarios using them must use `PosixSh`
+/// or `PowerShell`.
+pub fn queue_predicate_script(shell: ShellKind, marker_path: &str) -> String {
+    let flaky_counter = match shell {
+        ShellKind::PosixSh => format!(
+            "state_file=\"${FLAKY_STATE_ENV}\"; \
+             n=$(cat \"$state_file\" 2>/dev/null || echo 0); \
+             n=$((n + 1)); echo \"$n\" > \"$state_file\"; \
+             if [ $((n % 3)) -eq 1 ]; then exit 1; else exit 0; fi"
+        ),
+        ShellKind::Cmd => "exit 0".to_string(),
+        _ => format!(
+            "$state = $env:{FLAKY_STATE_ENV}; $n = 0; \
+             if (Test-Path $state) {{ $n = [int](Get-Content $state -Raw) }}; \
+             $n = $n + 1; Set-Content $state $n -NoNewline; \
+             if ($n % 3 -eq 1) {{ exit 1 }} else {{ exit 0 }}"
+        ),
+    };
+    match shell {
+        ShellKind::PosixSh => format!(
+            "content=$(cat '{marker_path}' 2>/dev/null); \
+             if [ \"$content\" = flaky ]; then {flaky_counter}; fi; \
+             if [ \"$content\" = timeout ]; then sleep 120; fi; \
+             if [ \"$content\" = skip ]; then exit 125; fi; \
+             test \"$content\" = pass"
+        ),
+        ShellKind::Cmd => format!("findstr /R /C:\"^pass$\" \"{marker_path}\" >NUL 2>&1",),
+        _ => format!(
+            "$content = Get-Content '{marker_path}' -Raw -ErrorAction SilentlyContinue; \
+             if ($content -and $content.Trim() -eq 'flaky') {{ {flaky_counter} }}; \
+             if ($content -and $content.Trim() -eq 'timeout') {{ Start-Sleep -Seconds 120 }}; \
+             if ($content -and $content.Trim() -eq 'skip') {{ exit 125 }}; \
+             if ($content -and $content.Trim() -eq 'pass') {{ exit 0 }} else {{ exit 1 }}"
+        ),
+    }
+}
+
+/// Environment variable naming the flaky-probe counter file, shared by all
+/// retries of one observation (it lives outside every checkout so the
+/// pattern in [`queue_predicate_script`] is deterministic: with
+/// `retries: 2` the three consecutive executions always read
+/// [fail, pass, pass]).
+pub const FLAKY_STATE_ENV: &str = "FAULTLINE_FLAKE_STATE";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -442,6 +605,137 @@ mod tests {
 
         assert_eq!(repo.commits.len(), 1);
         assert!(repo.dir.path().join("src/lib/mod.rs").exists());
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // QueueFixtureBuilder tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn queue_single_regression_ground_truth() -> Result<(), String> {
+        let fixture = QueueFixtureBuilder::single_regression(20, 14).build()?;
+
+        assert_eq!(fixture.commits.len(), 20);
+        assert_eq!(fixture.first_failing, Some(14));
+        // Working tree sits at the head, which fails.
+        let head_marker = std::fs::read_to_string(fixture.dir.path().join("queue-marker.txt"))
+            .map_err(|e| format!("read head marker: {e}"))?;
+        assert_eq!(head_marker, "fail\n");
+        // SHAs are distinct 40-char revisions.
+        for c in &fixture.commits {
+            assert_eq!(c.0.len(), 40, "expected 40-char SHA, got: {}", c.0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn queue_custom_marks_ground_truth() -> Result<(), String> {
+        let fixture =
+            QueueFixtureBuilder::custom(vec![QueueMark::Pass, QueueMark::Fail, QueueMark::Pass])
+                .build()?;
+
+        assert_eq!(fixture.commits.len(), 3);
+        assert_eq!(fixture.first_failing, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_empty_has_no_failing_position() -> Result<(), String> {
+        let fixture = QueueFixtureBuilder::single_regression(0, 0).build()?;
+
+        assert!(fixture.commits.is_empty());
+        assert_eq!(fixture.first_failing, None);
+        Ok(())
+    }
+
+    #[test]
+    fn queue_predicate_script_shape() {
+        let sh = queue_predicate_script(ShellKind::PosixSh, "queue-marker.txt");
+        assert!(sh.contains("pass"), "sh oracle must test for pass: {sh}");
+        assert!(
+            sh.contains("timeout") && sh.contains("125"),
+            "sh oracle must handle timeout and skip marks: {sh}"
+        );
+        assert!(
+            sh.contains(FLAKY_STATE_ENV),
+            "sh oracle must handle the flaky mark via a counter file: {sh}"
+        );
+        let ps = queue_predicate_script(ShellKind::PowerShell, "queue-marker.txt");
+        assert!(
+            ps.contains("exit 0") && ps.contains("exit 1"),
+            "powershell oracle must branch on pass: {ps}"
+        );
+        assert!(
+            ps.contains("timeout") && ps.contains("125"),
+            "powershell oracle must handle timeout and skip marks: {ps}"
+        );
+        assert!(
+            ps.contains(FLAKY_STATE_ENV),
+            "powershell oracle must handle the flaky mark via a counter file: {ps}"
+        );
+    }
+
+    #[test]
+    fn queue_predicate_timeout_skip_and_flaky_marks() -> Result<(), String> {
+        let fixture = QueueFixtureBuilder::custom(vec![
+            QueueMark::Pass,
+            QueueMark::Timeout,
+            QueueMark::Skip,
+            QueueMark::Flaky,
+        ])
+        .build()?;
+
+        assert_eq!(fixture.first_failing, None);
+
+        // The marker file is the oracle's ground truth: verify what each
+        // commit actually wrote, not just that the builder accepted a mark.
+        let expected = ["pass", "timeout", "skip", "flaky"];
+        for (commit, want) in fixture.commits.iter().zip(expected) {
+            let content = run_git(
+                fixture.dir.path(),
+                &["show", &format!("{}:queue-marker.txt", commit.0)],
+            )?;
+            assert_eq!(
+                content.trim(),
+                want,
+                "commit {} marker must be {want:?}",
+                commit.0
+            );
+        }
+
+        // Execute the generated sh oracle against each mark. The timeout
+        // mark sleeps for two minutes, so its execution is covered by the
+        // live qualification probes rather than here.
+        #[cfg(unix)]
+        {
+            let script = queue_predicate_script(ShellKind::PosixSh, "queue-marker.txt");
+            let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+            let marker = dir.path().join("queue-marker.txt");
+            let run = |value: &str, state: Option<&std::path::Path>| {
+                std::fs::write(&marker, value).map_err(|err| err.to_string())?;
+                let mut command = std::process::Command::new("sh");
+                command.args(["-c", &script]).current_dir(dir.path());
+                match state {
+                    Some(state) => command.env(FLAKY_STATE_ENV, state),
+                    None => command.env_remove(FLAKY_STATE_ENV),
+                };
+                let status = command.status().map_err(|err| err.to_string())?;
+                Ok::<Option<i32>, String>(status.code())
+            };
+
+            assert_eq!(run("pass", None)?, Some(0));
+            assert_eq!(run("fail", None)?, Some(1));
+            assert_eq!(run("skip", None)?, Some(125));
+            let state = dir.path().join("flaky-state");
+            let codes = vec![
+                run("flaky", Some(&state))?,
+                run("flaky", Some(&state))?,
+                run("flaky", Some(&state))?,
+            ];
+            assert_eq!(codes, vec![Some(1), Some(0), Some(0)]);
+        }
+
         Ok(())
     }
 }
