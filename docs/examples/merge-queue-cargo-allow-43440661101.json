@@ -1,0 +1,84 @@
+{
+  "base_sha": "4adbca9d0aad049021d4ef8478bec8f3dfe2c85d",
+  "checks": [
+    {
+      "expected_failure_signature": "AssertionError",
+      "id": "queue-subject",
+      "probe": {
+        "Shell": {
+          "env": [],
+          "kind": "Test",
+          "script": "python3 scripts/test-merge-group-lifecycle.py",
+          "shell": "PosixSh",
+          "timeout_seconds": 120
+        }
+      }
+    }
+  ],
+  "entries": [
+    {
+      "head": "cacda98e4b905b3f8b020a2419260a284fe0c961",
+      "id": "pr-4784"
+    }
+  ],
+  "environment_fingerprint": "wsl-ubuntu-24.04.3-x86_64-python3.12.3",
+  "evidence": {
+    "job_conclusion": "failure",
+    "job_id": 131937114337,
+    "job_name": "queue-subject",
+    "later_job_id": 131938601152,
+    "later_run_id": 43441103079,
+    "merge_group_head_tree": "da9d23c57f1dbb99cd0e1edb78571459a42c2339",
+    "pr_head_tree": "da9d23c57f1dbb99cd0e1edb78571459a42c2339",
+    "resolution": "a137701af9846c689dc3f97fcf5f0fd047d3be35 (#4783) dropped persisted credentials from the clippy-stable checkout; queue-subject passed on a later check run at 04201b753ba38f5197011ff2494969128d2feb58",
+    "workflow_run_id": 43440661101
+  },
+  "head_branch": "gh-readonly-queue/main/pr-4784-4adbca9d0aad049021d4ef8478bec8f3dfe2c85d",
+  "head_sha": "04201b753ba38f5197011ff2494969128d2feb58",
+  "incident_version": "0.1.0",
+  "integration_strategy": "squash",
+  "policy": {
+    "max_diagnosis_rounds": 32,
+    "max_subset_experiments": 16,
+    "max_total_probes": 32,
+    "require_failure_signature_match": true,
+    "require_reproduction_fidelity": true,
+    "require_verified_boundary": false,
+    "search": {
+      "flake_policy": {
+        "retries": 0,
+        "stability_threshold": 1.0
+      },
+      "max_probes": 64,
+      "monotonicity": "off"
+    }
+  },
+  "queue_generation": "cargo-allow:run-43440661101:04201b753ba38f5197011ff2494969128d2feb58",
+  "repository": "github.com/EffortlessMetrics/cargo-allow",
+  "supplied_observations": [
+    {
+      "check_fingerprint": "dd2eb57cdb2f4b43",
+      "check_id": "queue-subject",
+      "class": "Pass",
+      "commit": "4adbca9d0aad049021d4ef8478bec8f3dfe2c85d",
+      "environment_fingerprint": "github-actions-ubuntu-latest-2026-11-13",
+      "failure_signature": null,
+      "id": "check-run-131805673030",
+      "repository": "github.com/EffortlessMetrics/cargo-allow",
+      "source": "github-actions:run:43401642063:job:131805673030",
+      "tree": "fdb929eba210991d6a5ab01ced8378b78d0ea91e"
+    },
+    {
+      "check_fingerprint": "dd2eb57cdb2f4b43",
+      "check_id": "queue-subject",
+      "class": "Fail",
+      "commit": "04201b753ba38f5197011ff2494969128d2feb58",
+      "environment_fingerprint": "github-actions-ubuntu-latest-2026-11-13",
+      "failure_signature": "AssertionError",
+      "id": "job-131937114337",
+      "repository": "github.com/EffortlessMetrics/cargo-allow",
+      "source": "github-actions:run:43440661101:job:131937114337",
+      "tree": "da9d23c57f1dbb99cd0e1edb78571459a42c2339"
+    }
+  ]
+}

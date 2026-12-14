@@ -504,3 +504,22 @@ fn tree_equivalent_failed_merge_group_commit_is_recognized_without_claiming_comm
         });
     assert_eq!(reused.equivalence, "tree_equivalent_expected_head");
 }
+
+#[test]
+fn check_fingerprint_matches_python_merge_queue_adapter_contract() {
+    use faultline_codes::ProbeKind;
+    use faultline_queue::NamedCheck;
+    use faultline_types::{ProbeSpec, ShellKind};
+    let check = NamedCheck {
+        id: "ci".into(),
+        probe: ProbeSpec::Shell {
+            kind: ProbeKind::Test,
+            shell: ShellKind::PosixSh,
+            script: "python3 scripts/test-merge-group-lifecycle.py".into(),
+            env: vec![],
+            timeout_seconds: 120,
+        },
+        expected_failure_signature: Some("AssertionError".into()),
+    };
+    assert_eq!(check.check_fingerprint(), "c1f87db69a7a4fff");
+}

@@ -1,0 +1,154 @@
+name: Merge Queue Shadow Diagnosis
+
+on:
+  workflow_call:
+    inputs:
+      incident_json:
+        description: Complete read-only incident JSON for the failed merge group
+        required: true
+        type: string
+      head_sha:
+        description: Exact failed merge-group head SHA to check out
+        required: true
+        type: string
+      queue_generation:
+        description: Current queue generation identity used for stale-generation guards
+        required: true
+        type: string
+      environment_fingerprint:
+        description: Runner/toolchain identity used to validate supplied CI evidence
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      incident_json:
+        description: Complete read-only incident JSON for the failed merge group
+        required: true
+        type: string
+      head_sha:
+        description: Exact failed merge-group head SHA to check out
+        required: true
+        type: string
+      queue_generation:
+        description: Current queue generation identity used for stale-generation guards
+        required: true
+        type: string
+      environment_fingerprint:
+        description: Runner/toolchain identity used to validate supplied CI evidence
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: merge-queue-shadow-${{ github.repository }}-${{ inputs.queue_generation }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  shadow-diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out exact failed merge-group head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify exact checkout identity
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore shadow deduplication state
+        uses: actions/cache@v4
+        with:
+          path: .faultline-shadow-state
+          key: faultline-shadow-${{ runner.os }}-${{ inputs.queue_generation }}-${{ inputs.environment_fingerprint }}
+
+      - name: Build faultline CLI
+        run: cargo build --locked -p faultline-rs
+
+      - name: Run bounded shadow diagnosis
+        id: shadow
+        shell: bash
+        env:
+          INCIDENT_JSON: ${{ inputs.incident_json }}
+          CURRENT_GENERATION: ${{ inputs.queue_generation }}
+          ENVIRONMENT_FINGERPRINT: ${{ inputs.environment_fingerprint }}
+          EXPECTED_HEAD: ${{ inputs.head_sha }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$INCIDENT_JSON" > "$RUNNER_TEMP/incident.json"
+          set +e
+          python3 tools/merge_queue/github_adapter.py shadow \
+            --incident "$RUNNER_TEMP/incident.json" \
+            --repo-root . \
+            --environment-fingerprint "$ENVIRONMENT_FINGERPRINT" \
+            --faultline ./target/debug/faultline-rs \
+            --state-dir .faultline-shadow-state \
+            --timeout-seconds 600 \
+            --expected-head-sha "$EXPECTED_HEAD" \
+            --current-generation "$CURRENT_GENERATION" \
+            --output "$RUNNER_TEMP/merge-queue-shadow-report.json"
+          status=$?
+          set -e
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 3 ]; then
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Record shadow summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "merge-queue-shadow-report.json"
+          lines = ["## Merge queue shadow diagnosis", ""]
+          if report.is_file():
+              data = json.loads(report.read_text(encoding="utf-8"))
+              lines += [
+                  f"- Mode: `{data.get('mode')}` (authority: `{data.get('authority')}`)",
+                  f"- Status: `{data.get('status')}`",
+                  f"- Deduplicated: `{data.get('deduplicated')}`",
+                  f"- Queue generation: `{data.get('queue_generation')}`",
+                  f"- Faultline exit code: `{data.get('exit_code')}`",
+                  "- This advisory report does not remove PRs or mutate the queue.",
+              ]
+          else:
+              lines.append("- No shadow report was produced; see job logs.")
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload shadow report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merge-queue-shadow-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/merge-queue-shadow-report.json
+          if-no-files-found: error

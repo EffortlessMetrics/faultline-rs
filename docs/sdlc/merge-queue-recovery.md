@@ -182,6 +182,12 @@ reconstructed queue is verified.
 Qualification counts are deterministic and platform-independent; wall-clock
 measurements vary by host.
 
+## GitHub adapter, replay, and shadow pilot
+
+See [`merge-queue-pilot.md`](merge-queue-pilot.md) for the read-only GitHub
+adapter, callable shadow workflow, actual cargo-allow failed merge-group
+replays, production pilot boundaries, and measured local results.
+
 ## Known limits
 
 - Synthetic state integration supports squash, merge, and rebase trees, but
