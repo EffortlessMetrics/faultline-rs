@@ -86,6 +86,7 @@ pub struct QualPolicy {
     pub max_probes: usize,
     pub retries: u32,
     pub stability_threshold: f64,
+    pub monotonicity: faultline_types::MonotonicityCheck,
 }
 
 impl QualPolicy {
@@ -95,6 +96,7 @@ impl QualPolicy {
             max_probes: 64,
             retries: 0,
             stability_threshold: 1.0,
+            monotonicity: faultline_types::MonotonicityCheck::Off,
         }
     }
 }
@@ -142,6 +144,7 @@ pub fn run_qual_queue(
                 retries: policy.retries,
                 stability_threshold: policy.stability_threshold,
             },
+            monotonicity: policy.monotonicity,
         },
     };
     let started = Instant::now();

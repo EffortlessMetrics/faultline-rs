@@ -74,6 +74,7 @@ fn build_sample_report() -> AnalysisReport {
             last_good: CommitId("aaa1111111111111111111111111111111111111a".into()),
             first_bad: CommitId("ccc3333333333333333333333333333333333333c".into()),
             confidence: Confidence::high(),
+            basis: Default::default(),
         },
         changed_paths: vec![
             PathChange {

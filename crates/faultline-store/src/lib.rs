@@ -315,6 +315,7 @@ mod tests {
                 last_good: CommitId("abc123".into()),
                 first_bad: CommitId("def456".into()),
                 confidence: Confidence::high(),
+                basis: Default::default(),
             },
             changed_paths: vec![PathChange {
                 status: ChangeStatus::Modified,
@@ -923,6 +924,7 @@ mod tests {
         (1usize..128).prop_map(|max_probes| SearchPolicy {
             max_probes,
             flake_policy: FlakePolicy::default(),
+            monotonicity: Default::default(),
         })
     }
 
@@ -973,6 +975,7 @@ mod tests {
                         last_good,
                         first_bad,
                         confidence,
+                        basis: Default::default(),
                     }
                 }
             ),

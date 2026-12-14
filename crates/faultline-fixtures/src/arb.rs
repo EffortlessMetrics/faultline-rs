@@ -83,6 +83,7 @@ pub fn arb_search_policy() -> impl Strategy<Value = SearchPolicy> {
     (1usize..128).prop_map(|max_probes| SearchPolicy {
         max_probes,
         flake_policy: FlakePolicy::default(),
+        monotonicity: faultline_types::MonotonicityCheck::Off,
     })
 }
 
@@ -195,6 +196,7 @@ pub fn arb_localization_outcome() -> impl Strategy<Value = LocalizationOutcome> 
                     last_good,
                     first_bad,
                     confidence,
+                    basis: faultline_types::BoundaryBasis::AdjacentObserved,
                 }
             }
         ),

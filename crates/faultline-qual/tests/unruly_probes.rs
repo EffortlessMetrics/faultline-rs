@@ -66,6 +66,7 @@ fn flaky_interior_keeps_monotonic_verdict_with_degraded_confidence() {
         max_probes: 64,
         retries: 2,
         stability_threshold: 1.0,
+        monotonicity: faultline_types::MonotonicityCheck::Off,
     };
     let outcome = match run_qual_queue(
         fixture.dir.path(),
@@ -86,6 +87,7 @@ fn flaky_interior_keeps_monotonic_verdict_with_degraded_confidence() {
             last_good,
             first_bad,
             confidence,
+            ..
         } => {
             assert_eq!(*last_good, fixture.commits[10]);
             assert_eq!(*first_bad, fixture.commits[11]);
