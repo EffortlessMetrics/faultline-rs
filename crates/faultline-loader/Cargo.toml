@@ -12,7 +12,7 @@ description = "Validated loading of faultline analysis reports"
 
 [dependencies]
 serde_json.workspace = true
-faultline-types = { path = "../faultline-types", version = "0.0.1" }
+faultline-types = { path = "../faultline-types", version = "0.1.0" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -33,6 +33,8 @@
 
 ### Changed
 
+- Bump the workspace and internal dependency version requirements to `0.1.0`, add a fresh-release `0.1.0` plan (complete public package set, no legacy anchors), and run public API compatibility (`cargo xtask release-compat`) plus release contract tests in pull-request CI so breaking contract changes fail before merge.
+- Build `cargo xtask docs-check` output under `target/docs-book` so documentation verification no longer rebuilds tracked `docs/book/` output or dirties the checkout.
 - Rename the public CLI package and executable to `faultline-rs`; align clap help, diagnostic prefixes and current installation guidance while preserving all thirteen supporting library package names.
 - Use Cargo-selected integration-test executables so a stale `faultline-cli` binary cannot satisfy naming qualification.
 - Qualify nine fresh packages against five immutable published `0.0.1` anchors, with exact mixed-source archive and lock-graph receipts, distinct source tag, and paced checksum-confirmed uploads.

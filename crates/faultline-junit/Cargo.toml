@@ -11,11 +11,11 @@ readme.workspace = true
 description = "JUnit XML export for faultline analysis reports"
 
 [dependencies]
-faultline-types = { path = "../faultline-types", version = "0.0.1" }
+faultline-types = { path = "../faultline-types", version = "0.1.0" }
 quick-xml.workspace = true
 
 [dev-dependencies]
-faultline-codes = { path = "../faultline-codes", version = "0.0.1" }
+faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
 faultline-fixtures = { path = "../faultline-fixtures" }
 proptest = { workspace = true }
 

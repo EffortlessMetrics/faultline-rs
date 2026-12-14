@@ -10,26 +10,27 @@ faultline-rs uses a single workspace version in the root `Cargo.toml`:
 
 ```toml
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 ```
 
 To bump the version:
 
-1. Update `version` in `[workspace.package]` in the root `Cargo.toml`.
-2. If the `AnalysisReport` schema changes, bump its `schema_version` according to the report contract. The schema version is independent of the package version.
-3. Regenerate the JSON Schema if types changed:
+1. Update `version` in `[workspace.package]` in the root `Cargo.toml` and the internal dependency requirements in each member manifest that names a versioned `faultline-*` dependency.
+2. Add or update `.github/release-<version>.json` (version, tag, anchors/empty anchors, dependency-ordered publication list) so the release controller matches the workspace version.
+3. If the `AnalysisReport` schema changes, bump its `schema_version` according to the report contract. The schema version is independent of the package version.
+4. Regenerate the JSON Schema if types changed:
    ```bash
    cargo xtask generate-schema
    ```
-4. Run `cargo xtask ci-full` to verify nothing is broken.
+5. Run `cargo xtask ci-full` to verify nothing is broken.
 
 ### Versioning Policy
 
 - Patch bump (`0.1.x`): bug fixes, documentation, internal refactors with no public API changes.
-- Minor bump (`0.x.0`): new features, new crates, additive public API changes.
-- Major bump (`x.0.0`): breaking public API changes, schema incompatibilities.
+- Minor bump (`0.x.0`): new features, new crates, additive public API changes. For pre-1.0 crates, a `0.x.0` increment is the compatibility boundary for breaking changes: moving from `0.0.1` to `0.1.0` allows breaking changes relative to the published `0.0.1` API.
+- Major bump (`x.0.0`): breaking public API changes once the crate is at `1.0.0` or later, schema incompatibilities.
 
-Public API surface for semver purposes: `faultline-types`, `faultline-codes`, `faultline-ports`, and the CLI flag set.
+Public API surface for semver purposes: `faultline-types`, `faultline-codes`, `faultline-ports`, and the CLI flag set. `cargo xtask release-compat` runs the same semver check in pull-request CI so an incompatible public API change is detected before merge, not only on `main`.
 
 ## Changelog Update
 

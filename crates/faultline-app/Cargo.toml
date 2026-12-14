@@ -11,11 +11,11 @@ readme.workspace = true
 description = "Application orchestration for faultline regression localization"
 
 [dependencies]
-faultline-codes = { path = "../faultline-codes", version = "0.0.1" }
-faultline-types = { path = "../faultline-types", version = "0.0.1" }
-faultline-localization = { path = "../faultline-localization", version = "0.0.1" }
-faultline-surface = { path = "../faultline-surface", version = "0.0.1" }
-faultline-ports = { path = "../faultline-ports", version = "0.0.1" }
+faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
+faultline-types = { path = "../faultline-types", version = "0.1.0" }
+faultline-localization = { path = "../faultline-localization", version = "0.1.0" }
+faultline-surface = { path = "../faultline-surface", version = "0.1.0" }
+faultline-ports = { path = "../faultline-ports", version = "0.1.0" }
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -3,7 +3,7 @@ name: Release Check
 on:
   push:
     branches: ["main", "release/**"]
-    tags: ["faultline-rs-v0.0.1"]
+    tags: ["faultline-rs-v0.0.1", "faultline-rs-v0.1.0"]
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ env:
   CARGO_INCREMENTAL: "0"
 
 concurrency:
-  group: ${{ github.ref_type == 'tag' && 'release-faultline-rs-0.0.1' || format('release-check-{0}', github.ref) }}
+  group: ${{ github.ref_type == 'tag' && 'release-faultline-rs' || format('release-check-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
@@ -106,7 +106,7 @@ jobs:
       - name: Verify version-specific registry installation
         if: steps.selection.outputs.publish == 'true'
         run: |
-          version="$(python3 -c 'import json,pathlib; print(json.loads(pathlib.Path(".github/release-0.0.1.json").read_text())["version"])')"
+          version="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "faultline-rs"))')"
           cargo install faultline-rs --version "=$version" --registry crates-io --locked --jobs 1 --root "$RUNNER_TEMP/faultline-install"
           "$RUNNER_TEMP/faultline-install/bin/faultline-rs" --help
           test "$("$RUNNER_TEMP/faultline-install/bin/faultline-rs" --version)" = "faultline-rs $version"
