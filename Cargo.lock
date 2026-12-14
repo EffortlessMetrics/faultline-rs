@@ -312,9 +312,23 @@ dependencies = [
  "faultline-localization",
  "faultline-ports",
  "faultline-probe-exec",
+ "faultline-queue",
  "faultline-store",
  "faultline-types",
+ "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "faultline-queue"
+version = "0.1.0"
+dependencies = [
+ "faultline-app",
+ "faultline-codes",
+ "faultline-ports",
+ "faultline-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

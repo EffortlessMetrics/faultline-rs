@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use faultline_ports::{CheckoutPort, HistoryPort};
+use faultline_ports::{CheckoutPort, HistoryPort, QueueIntegrationPort};
 use faultline_types::{
-    ChangeStatus, CheckedOutRevision, CommitId, FaultlineError, HistoryMode, PathChange, Result,
-    RevisionSequence, RevisionSpec,
+    ChangeStatus, CheckedOutRevision, CommitId, FaultlineError, HistoryMode, PathChange,
+    QueueEntry, Result, RevisionSequence, RevisionSpec,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -271,6 +271,28 @@ impl GitAdapter {
         let short = commit.0.chars().take(12).collect::<String>();
         self.scratch_root
             .join(format!("{}-{}-{}", short, stamp, counter))
+    }
+
+    /// Run a git command with deterministic author/committer identity and
+    /// timestamps so synthetic queue states hash identically across runs.
+    fn git_deterministic(&self, args: Vec<OsString>) -> Result<String> {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&self.repo_root)
+            .env("GIT_AUTHOR_NAME", "faultline")
+            .env("GIT_AUTHOR_EMAIL", "faultline@local")
+            .env("GIT_COMMITTER_NAME", "faultline")
+            .env("GIT_COMMITTER_EMAIL", "faultline@local")
+            .env("GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
+            .output()
+            .map_err(|err| FaultlineError::Git(err.to_string()))?;
+        if !output.status.success() {
+            return Err(FaultlineError::Integration(
+                String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
     /// Run `git log --format='%aN' --since='90 days ago' -- <path>` and return
@@ -621,6 +643,47 @@ impl HistoryPort for GitAdapter {
             result.insert(path.clone(), author);
         }
         Ok(result)
+    }
+}
+
+impl QueueIntegrationPort for GitAdapter {
+    fn integrate(&self, base: &CommitId, entries: &[QueueEntry]) -> Result<Vec<CommitId>> {
+        let mut parent = base.clone();
+        let mut states = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let tree = self
+                .git_deterministic(vec![
+                    OsString::from("merge-tree"),
+                    OsString::from("--write-tree"),
+                    OsString::from(parent.0.clone()),
+                    OsString::from(entry.head.0.clone()),
+                ])
+                .map_err(|err| {
+                    FaultlineError::Integration(format!(
+                        "entry '{}' cannot be integrated onto queue state {}: {}",
+                        entry.id, parent.0, err
+                    ))
+                })?;
+            let tree = tree.lines().next().unwrap_or_default().trim().to_string();
+            if tree.is_empty() {
+                return Err(FaultlineError::Integration(format!(
+                    "entry '{}' produced no merged tree",
+                    entry.id
+                )));
+            }
+            let commit = self.git_deterministic(vec![
+                OsString::from("commit-tree"),
+                OsString::from(tree),
+                OsString::from("-p"),
+                OsString::from(parent.0.clone()),
+                OsString::from("-m"),
+                OsString::from(format!("faultline queue: {}", entry.id)),
+            ])?;
+            let commit = CommitId(commit);
+            states.push(commit.clone());
+            parent = commit;
+        }
+        Ok(states)
     }
 }
 

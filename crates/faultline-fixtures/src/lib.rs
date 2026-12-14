@@ -1,6 +1,9 @@
 pub mod arb;
 pub mod fallible;
+pub mod merge_queue;
 pub mod secrets;
+
+pub use merge_queue::*;
 
 use faultline_types::{CommitId, RevisionSequence, ShellKind};
 use std::path::Path;
@@ -309,7 +312,7 @@ pub const FLAKY_STATE_ENV: &str = "FAULTLINE_FLAKE_STATE";
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(repo)
@@ -329,11 +332,11 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn rev_parse_head(repo: &Path) -> Result<String, String> {
+pub(crate) fn rev_parse_head(repo: &Path) -> Result<String, String> {
     run_git(repo, &["rev-parse", "HEAD"])
 }
 
-fn apply_file_ops(repo: &Path, ops: &[FileOp]) -> Result<(), String> {
+pub(crate) fn apply_file_ops(repo: &Path, ops: &[FileOp]) -> Result<(), String> {
     for op in ops {
         match op {
             FileOp::Write { path, content } => {
