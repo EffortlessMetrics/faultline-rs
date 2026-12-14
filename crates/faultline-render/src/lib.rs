@@ -1,5 +1,5 @@
 use faultline_types::{
-    AnalysisReport, BoundaryBasis, LocalizationOutcome, RedactionPolicy, Result, redact_report,
+    AnalysisReport, LocalizationOutcome, RedactionPolicy, Result, redact_report,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -596,7 +596,7 @@ mod tests {
                 last_good: CommitId("aaa111".into()),
                 first_bad: CommitId("bbb222".into()),
                 confidence: Confidence::high(),
-                basis: BoundaryBasis::AdjacentObserved,
+                basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
             },
             changed_paths: vec![PathChange {
                 status: ChangeStatus::Modified,
@@ -1258,7 +1258,7 @@ mod tests {
     /// Canonical fixture report used for snapshot testing.
     fn canonical_fixture_report() -> AnalysisReport {
         AnalysisReport {
-            schema_version: "0.1.0".into(),
+            schema_version: ANALYSIS_REPORT_SCHEMA_VERSION.into(),
             run_id: "snapshot-run-001".into(),
             created_at_epoch_seconds: 1700000000,
             request: AnalysisRequest {
@@ -1353,7 +1353,7 @@ mod tests {
                 last_good: CommitId("bbb222".into()),
                 first_bad: CommitId("ccc333".into()),
                 confidence: Confidence::high(),
-                basis: BoundaryBasis::AdjacentObserved,
+                basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
             },
             changed_paths: vec![
                 PathChange {
@@ -1423,8 +1423,8 @@ mod tests {
             parsed["schema_version"]
                 .as_str()
                 .ok_or("schema_version must be a string")?,
-            "0.1.0",
-            "analysis.json must contain schema_version 0.1.0"
+            ANALYSIS_REPORT_SCHEMA_VERSION,
+            "analysis.json must contain the current schema_version"
         );
 
         // Verify run_id
@@ -1790,7 +1790,7 @@ mod tests {
                         last_good,
                         first_bad,
                         confidence,
-                        basis: BoundaryBasis::AdjacentObserved,
+                        basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
                     }
                 }
             ),

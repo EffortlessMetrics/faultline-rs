@@ -105,7 +105,10 @@ impl QualPolicy {
 /// kept alive for the caller to inspect artifacts.
 pub struct QualOutcome {
     pub outcome: LocalizationOutcome,
+    /// Predicate executions counted at the `ProbePort` boundary.
     pub executions: usize,
+    /// Revisions that have a recorded observation in the final report.
+    pub observed_revisions: usize,
     pub elapsed: Duration,
     pub _store_dir: TempDir,
 }
@@ -150,9 +153,11 @@ pub fn run_qual_queue(
     let started = Instant::now();
     let localized = app.localize(request)?;
     let elapsed = started.elapsed();
+    let observed_revisions = localized.report.observations.len();
     Ok(QualOutcome {
         outcome: localized.report.outcome,
         executions: probe_counter.executions(),
+        observed_revisions,
         elapsed,
         _store_dir: store_dir,
     })

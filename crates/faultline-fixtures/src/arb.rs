@@ -196,7 +196,7 @@ pub fn arb_localization_outcome() -> impl Strategy<Value = LocalizationOutcome> 
                     last_good,
                     first_bad,
                     confidence,
-                    basis: faultline_types::BoundaryBasis::AdjacentObserved,
+                    basis: faultline_types::BoundaryBasis::ObservedAdjacent { unexamined: 0 },
                 }
             }
         ),

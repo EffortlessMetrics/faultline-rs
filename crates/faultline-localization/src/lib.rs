@@ -208,7 +208,9 @@ impl LocalizationSession {
                 last_good: lower_commit,
                 first_bad: upper_commit,
                 confidence,
-                basis: BoundaryBasis::AdjacentObserved,
+                basis: BoundaryBasis::ObservedAdjacent {
+                    unexamined: self.unobserved_count(),
+                },
             }
         } else {
             // Window has not converged to a clean adjacent pass-fail pair
@@ -242,6 +244,24 @@ impl LocalizationSession {
         self.observations.len() == self.sequence.len()
     }
 
+    /// Number of revisions in the sequence without an observation.
+    pub fn unobserved_count(&self) -> u32 {
+        let count = self.sequence.len().saturating_sub(self.observations.len());
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
+    /// Select an unobserved revision anywhere in the sequence, using midpoint
+    /// selection. Used by exhaustive verification to cover unobserved prefix
+    /// and tail intervals alike; returns `None` once every revision is
+    /// observed.
+    pub fn next_unobserved_probe(&self) -> Option<CommitId> {
+        let candidates: Vec<usize> = (0..self.sequence.len())
+            .filter(|idx| !self.observations.contains_key(idx))
+            .collect();
+        let midpoint = *candidates.get(candidates.len() / 2)?;
+        self.sequence.revisions.get(midpoint).cloned()
+    }
+
     /// Whether observed evidence violates monotonicity: a failure below a
     /// passing commit. Only observed commits count; an unexamined tail is not
     /// evidence.
@@ -252,8 +272,9 @@ impl LocalizationSession {
     /// After convergence, pick an unobserved commit after the failing
     /// boundary so the caller can look for a later repair. Returns `None`
     /// when the boundaries are not yet adjacent or the tail has been fully
-    /// observed. Each call halves the remaining unobserved span, so a bounded
-    /// number of calls samples the whole tail.
+    /// observed. Each call picks the midpoint of the remaining unobserved
+    /// tail: a bounded number of calls samples the tail, but does not observe
+    /// every revision unless the budget reaches the remaining span.
     pub fn next_tail_probe(&self) -> Option<CommitId> {
         let (lower, upper) = self.boundary_indices();
         let (lower, upper) = (lower?, upper?);

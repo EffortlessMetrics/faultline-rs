@@ -56,11 +56,18 @@ struct Cli {
     #[arg(long, default_value_t = 64)]
     max_probes: usize,
 
-    /// Probe the tail after the first failing boundary, looking for a
-    /// regression repaired later in the queue (budgeted: at most 8 extra
-    /// probes). Off by default so a plain boundary search stays cheap.
+    /// Alias for `--monotonicity sample` (at most 8 extra probes). Off by
+    /// default so a plain boundary search stays cheap. Conflicts with an
+    /// explicit `--monotonicity`.
     #[arg(long, default_value_t = false)]
     verify_monotonicity: bool,
+
+    /// Non-monotonic verification mode: off (default), sample (8 probes),
+    /// sample:N (at most N probes), or exhaustive (probe every unobserved
+    /// revision). Finding a contradiction reports an explicit non-monotonic
+    /// window; sampling without one does not prove its absence.
+    #[arg(long, value_parser = parse_monotonicity)]
+    monotonicity: Option<MonotonicityCheck>,
 
     /// Explicit resume from cached observations (default behavior)
     #[arg(long, default_value_t = false)]
@@ -321,6 +328,35 @@ fn parse_shell(shell: Option<&str>) -> std::result::Result<ShellKind, FaultlineE
     }
 }
 
+fn parse_monotonicity(value: &str) -> std::result::Result<MonotonicityCheck, String> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("off") {
+        return Ok(MonotonicityCheck::Off);
+    }
+    if trimmed.eq_ignore_ascii_case("sample") {
+        return Ok(MonotonicityCheck::Sample(8));
+    }
+    if trimmed.eq_ignore_ascii_case("exhaustive") {
+        return Ok(MonotonicityCheck::Exhaustive);
+    }
+    if let Some(limit) = trimmed.strip_prefix("sample:").or_else(|| {
+        trimmed
+            .strip_prefix("sample(")
+            .and_then(|rest| rest.strip_suffix(')'))
+    }) {
+        let parsed: u32 = limit.parse().map_err(|_| {
+            format!("invalid --monotonicity '{value}': sample count must be a positive integer")
+        })?;
+        if parsed == 0 {
+            return Err("invalid --monotonicity: sample count must be at least 1".to_string());
+        }
+        return Ok(MonotonicityCheck::Sample(parsed));
+    }
+    Err(format!(
+        "invalid --monotonicity '{value}': expected off, sample, sample:<n>, or exhaustive"
+    ))
+}
+
 pub(crate) const MAX_RETRIES: u32 = faultline_types::MAX_PROBE_RETRIES;
 pub(crate) const MAX_TIMEOUT_SECONDS: u64 = faultline_types::MAX_PROBE_TIMEOUT_SECONDS;
 
@@ -455,6 +491,18 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
         },
     };
 
+    let monotonicity = match (cli.verify_monotonicity, cli.monotonicity) {
+        (true, Some(_)) => {
+            return Err(FaultlineError::InvalidInput(
+                "--verify-monotonicity conflicts with --monotonicity".to_string(),
+            )
+            .into());
+        }
+        (true, None) => MonotonicityCheck::Sample(8),
+        (false, Some(mode)) => mode,
+        (false, None) => MonotonicityCheck::Off,
+    };
+
     let request = AnalysisRequest {
         repo_root: cli.repo.clone(),
         good: RevisionSpec(good),
@@ -471,11 +519,7 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
                 retries: cli.retries,
                 stability_threshold: cli.stability_threshold,
             },
-            monotonicity: if cli.verify_monotonicity {
-                MonotonicityCheck::Sample(8)
-            } else {
-                MonotonicityCheck::Off
-            },
+            monotonicity,
         },
     };
 
@@ -1125,6 +1169,30 @@ mod tests {
     }
 
     #[test]
+    fn monotonicity_mode_parser_accepts_off_sample_and_exhaustive() {
+        assert_eq!(parse_monotonicity("off"), Ok(MonotonicityCheck::Off));
+        assert_eq!(
+            parse_monotonicity("sample"),
+            Ok(MonotonicityCheck::Sample(8))
+        );
+        assert_eq!(
+            parse_monotonicity("sample:3"),
+            Ok(MonotonicityCheck::Sample(3))
+        );
+        assert_eq!(
+            parse_monotonicity("sample(4)"),
+            Ok(MonotonicityCheck::Sample(4))
+        );
+        assert_eq!(
+            parse_monotonicity("exhaustive"),
+            Ok(MonotonicityCheck::Exhaustive)
+        );
+        assert!(parse_monotonicity("sample:0").is_err());
+        assert!(parse_monotonicity("sample:many").is_err());
+        assert!(parse_monotonicity("sometimes").is_err());
+    }
+
+    #[test]
     fn help_output_describes_all_flags() -> Result<(), Box<dyn std::error::Error>> {
         let mut cmd = Cli::command();
         let mut buf = Vec::new();
@@ -1143,6 +1211,8 @@ mod tests {
             "--timeout-seconds",
             "--output-dir",
             "--max-probes",
+            "--monotonicity",
+            "--verify-monotonicity",
             "--resume",
             "--force",
             "--fresh",

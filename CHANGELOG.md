@@ -28,6 +28,8 @@
 
 ### Added
 
+- Precise boundary evidence: `BoundaryBasis` now reports `observed_adjacent { unexamined }`, `sampled_no_contradiction { probed, unexamined }`, or `exhaustive`; bounded sampling never implies absence of a violation and exhaustive mode observes every revision (or reports the remaining unexamined count when `max_probes` truncates it). Add explicit `--monotonicity off|sample|sample:N|exhaustive` (with `--verify-monotonicity` kept as the sample alias), validate zero samples, and bump the report contract to `schema_version` `0.4.0`.
+
 - Budgeted monotonicity verification (`--verify-monotonicity`): after the adjacent boundary, probe the tail for a later repair and report a non-monotonic window when one exists. Off by default so the cheap search stays cheap.
 - `BoundaryBasis` on `FirstBad` states what the claim rests on (adjacent only, sampled tail, or exhaustive) and is rendered in HTML/Markdown and emitted in `analysis.json`.
 

@@ -85,6 +85,14 @@ impl<'a> FaultlineApp<'a> {
                 "stability_threshold {stability_threshold} must be between 0.0 and 1.0"
             )));
         }
+        if matches!(
+            request.policy.monotonicity,
+            faultline_types::MonotonicityCheck::Sample(0)
+        ) {
+            return Err(FaultlineError::InvalidInput(
+                "monotonicity sample must be at least 1".to_string(),
+            ));
+        }
         // --fresh: get the run handle first to know the root, then delete and re-create
         if options.fresh {
             // First prepare to discover the run directory path
@@ -160,42 +168,69 @@ impl<'a> FaultlineApp<'a> {
 
         // Optional escalation: the cheap search stops at the first adjacent
         // pass/fail pair, so a regression repaired later in the queue is
-        // invisible. When enabled, spend bounded probes on the tail looking
-        // for a pass; finding one turns the result into an explicit
-        // non-monotonic window instead of a high-confidence `FirstBad`.
-        let verification_limit = match request.policy.monotonicity {
-            faultline_types::MonotonicityCheck::Off => 0,
-            faultline_types::MonotonicityCheck::Sample(limit) => limit,
-            faultline_types::MonotonicityCheck::Exhaustive => u32::MAX,
-        };
+        // invisible. Sample mode spends a bounded number of extra probes in
+        // the unobserved tail; exhaustive mode covers every unobserved
+        // revision in the sequence (prefix and tail). Any observed
+        // contradiction stops verification early because the outcome becomes
+        // an explicit non-monotonic window rather than `FirstBad`.
         let mut verification_probes = 0u32;
-        while verification_probes < verification_limit && probe_count < max_probes {
-            let Some(commit) = session.next_tail_probe() else {
-                break;
-            };
-            self.probe_and_record(
-                &run,
-                &request,
-                &mut session,
-                &commit,
-                &mut next_sequence_index,
-                retries,
-            )?;
-            probe_count += 1;
-            verification_probes += 1;
-            if session.has_non_monotonic_evidence() {
-                break;
+        match request.policy.monotonicity {
+            faultline_types::MonotonicityCheck::Off => {}
+            faultline_types::MonotonicityCheck::Sample(limit) => {
+                while verification_probes < limit && probe_count < max_probes {
+                    let Some(commit) = session.next_tail_probe() else {
+                        break;
+                    };
+                    self.probe_and_record(
+                        &run,
+                        &request,
+                        &mut session,
+                        &commit,
+                        &mut next_sequence_index,
+                        retries,
+                    )?;
+                    probe_count += 1;
+                    verification_probes += 1;
+                    if session.has_non_monotonic_evidence() {
+                        break;
+                    }
+                }
+            }
+            faultline_types::MonotonicityCheck::Exhaustive => {
+                while probe_count < max_probes {
+                    let Some(commit) = session.next_unobserved_probe() else {
+                        break;
+                    };
+                    self.probe_and_record(
+                        &run,
+                        &request,
+                        &mut session,
+                        &commit,
+                        &mut next_sequence_index,
+                        retries,
+                    )?;
+                    probe_count += 1;
+                    verification_probes += 1;
+                    // Exhaustive mode keeps going after a contradiction so
+                    // the full sequence is classified, not just the first
+                    // anomaly. Budget bounds the scan.
+                }
             }
         }
 
+        // The basis states exactly what was and was not observed. A bounded
+        // sample (or an exhaustive scan cut short by max_probes) records the
+        // remaining unexamined revisions instead of implying proof.
+        let unexamined = session.unobserved_count();
         let basis = if session.all_observed() {
             faultline_types::BoundaryBasis::Exhaustive
         } else if verification_probes > 0 {
-            faultline_types::BoundaryBasis::TailSampled {
+            faultline_types::BoundaryBasis::SampledNoContradiction {
                 probed: verification_probes,
+                unexamined,
             }
         } else {
-            faultline_types::BoundaryBasis::AdjacentObserved
+            faultline_types::BoundaryBasis::ObservedAdjacent { unexamined }
         };
         let outcome = session.outcome().with_boundary_basis(basis);
         let changed_paths = if let Some((from, to)) = outcome.boundary_pair() {
@@ -245,7 +280,7 @@ impl<'a> FaultlineApp<'a> {
             .collect();
 
         let report = AnalysisReport {
-            schema_version: "0.1.0".into(),
+            schema_version: faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION.into(),
             run_id: run.id.clone(),
             created_at_epoch_seconds: now_epoch_seconds(),
             request,
@@ -717,6 +752,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn monotonicity_sample_zero_is_rejected_before_probing() -> TestResult {
+        let sequence = make_sequence(5);
+        let history = MockHistory { sequence };
+        let checkout = MockCheckout;
+        let probe = MockProbe {
+            call_count: Cell::new(0),
+        };
+        let store = MockRunStore;
+        let app = FaultlineApp::new(&history, &checkout, &probe, &store);
+        let mut request = make_request_for_sequence(5, 20);
+        request.policy.monotonicity = faultline_types::MonotonicityCheck::Sample(0);
+        match app.localize(request) {
+            Err(FaultlineError::InvalidInput(message)) => {
+                assert!(
+                    message.contains("monotonicity sample"),
+                    "error should name the invalid sample setting, got: {message}"
+                );
+            }
+            other => {
+                return Err(
+                    format!("expected InvalidInput for zero sample, got: {other:?}").into(),
+                );
+            }
+        }
+        assert_eq!(
+            probe.call_count.get(),
+            0,
+            "validation must reject before any probe executes"
+        );
+        Ok(())
+    }
+
     // ── Tracking ProbePort (records probed commits) ─────────────────
     struct TrackingProbe {
         /// Maps commit ID string → ObservationClass to return.
@@ -940,8 +1008,9 @@ mod tests {
 
         // Verify schema_version is set on the report (Task 13.9)
         assert_eq!(
-            result.report.schema_version, "0.1.0",
-            "schema_version should be 0.1.0 on resumed run"
+            result.report.schema_version,
+            faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION,
+            "schema_version should match the current report contract on resumed run"
         );
 
         // Verify the run handle indicates resumed
@@ -1172,8 +1241,9 @@ mod tests {
 
         // Verify schema_version is set on the report (Task 13.9)
         assert_eq!(
-            result.report.schema_version, "0.1.0",
-            "schema_version should be 0.1.0"
+            result.report.schema_version,
+            faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION,
+            "schema_version should match the current report contract"
         );
         Ok(())
     }
@@ -1376,8 +1446,9 @@ mod tests {
             "created_at should be set"
         );
         assert_eq!(
-            report.schema_version, "0.1.0",
-            "schema_version should be 0.1.0"
+            report.schema_version,
+            faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION,
+            "schema_version should match the current report contract"
         );
         assert_eq!(
             report.sequence.revisions.len(),

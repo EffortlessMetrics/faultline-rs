@@ -49,7 +49,10 @@ Options:
           [default: 64]
 
       --verify-monotonicity
-          Probe the tail after the first failing boundary, looking for a regression repaired later in the queue (budgeted: at most 8 extra probes). Off by default so a plain boundary search stays cheap
+          Alias for `--monotonicity sample` (at most 8 extra probes). Off by default so a plain boundary search stays cheap. Conflicts with an explicit `--monotonicity`
+
+      --monotonicity <MONOTONICITY>
+          Non-monotonic verification mode: off (default), sample (8 probes), sample:N (at most N probes), or exhaustive (probe every unobserved revision). Finding a contradiction reports an explicit non-monotonic window; sampling without one does not prove its absence
 
       --resume
           Explicit resume from cached observations (default behavior)

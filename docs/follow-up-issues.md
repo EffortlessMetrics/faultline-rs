@@ -102,25 +102,14 @@ introduction time.
 
 ## 8. Repaired regressions: evidence basis and budgeted verification
 
-`LocalizationSession::next_probe` stops at the first adjacent pass/fail
-pair, so a regression repaired later in the queue is never observed by the
-default search. Two changes address the honesty gap (#103):
+`LocalizationSession::next_probe` stops at the first adjacent pass/fail pair, so a regression repaired later in the queue is invisible by default. #103 / #105 addressed the honesty gap and this campaign tightened the semantics:
 
-- `FirstBad` now carries `BoundaryBasis` (`adjacent_observed`,
-  `tail_sampled { probed }`, or `exhaustive`), rendered in HTML/Markdown
-  and emitted in `analysis.json`; the schema change is additive and
-  serde-defaulted.
-- `SearchPolicy.monotonicity` (`off` by default, `sample(n)`,
-  `exhaustive`) drives a bounded tail search; `--verify-monotonicity`
-  selects `sample(8)`. Finding a pass flips the result to `SuspectWindow`
-  with `NonMonotonicEvidence` at low confidence.
+- `FirstBad.basis` is one of `observed_adjacent { unexamined }`, `sampled_no_contradiction { probed, unexamined }`, or `exhaustive`. The unexamined count accounts for every unobserved revision in the sequence.
+- `SearchPolicy.monotonicity` is explicit: `off` (default), `sample(n)` (bounded tail probes), or `exhaustive` (every unobserved revision in prefix and tail). The CLI exposes `--monotonicity off|sample|sample:N|exhaustive`, with `--verify-monotonicity` as the `sample` alias.
+- A bounded sample that finds no contradiction reports that absence is not proven and never claims exhaustiveness. Budget truncation during exhaustive mode also reports `sampled_no_contradiction` with the remaining unexamined count.
+- `AnalysisReport.schema_version` is now `0.4.0`.
 
-Residual: default runs still stop at the observed boundary (now stated
-explicitly), `sample(n)` can miss a repair outside its half-way points,
-and only `exhaustive` rules one out within `max_probes`. Whether queue
-controllers should default verification on is a cost/product decision.
-Multiple independent faults and interaction testing remain separate
-problems (#106). Merged in #105.
+Residual scope moved to #106: multiple independent faults, masked/repaired transitions across reconstructed changes, interacting subsets, and causal attribution. Default runs remain cheap; queue controllers should choose verification policy from evidence and explicit budgets.
 
 ## Next campaign: operational qualification
 
