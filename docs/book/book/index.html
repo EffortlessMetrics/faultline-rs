@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bf698eba.js";
+            window.path_to_searchindex_js = "searchindex-36650812.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-9ba5fd36.js"></script>
+        <script src="toc-aa650822.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -197,7 +197,7 @@ check passes. Use <code>HEAD</code> as the bad commit only if the check fails th
 <p>For a different check, replace <code>cargo test</code> with your command. Choose the shell
 with <code>--shell</code> when needed. To run a program directly, use <code>--program</code> and supply
 each argument with <code>--arg</code>.
-The <a href="../reference/predicate-contract.html">command contract</a> explains passing,
+The <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/predicate-contract.md">command contract</a> explains passing,
 failing, skipped and timed-out checks.</p>
 <h2 id="read-the-evidence"><a class="header" href="#read-the-evidence">Read the evidence</a></h2>
 <p>Open <code>faultline-report/index.html</code> in your browser. It shows the checked commits,
@@ -223,7 +223,7 @@ a range rather than one commit.</p>
 <li>Use <code>--retries</code> for a command that sometimes changes its result.</li>
 <li>Repeat the command to reuse cached observations. Add <code>--force</code> to invalidate
 them and retest, or <code>--fresh</code> to delete this run and start over.
-See <a href="../reference/cli-flags.html#run-mode-flags">run modes</a>.</li>
+See <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/cli-flags.md#run-mode-flags">run modes</a>.</li>
 <li>If a later change may have repaired an earlier failure, use
 <code>--monotonicity exhaustive</code> and check whether the budget covered the sequence.</li>
 <li>For a failed merge group, try the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository">two-entry queue example</a>.</li>
@@ -231,8 +231,8 @@ See <a href="../reference/cli-flags.html#run-mode-flags">run modes</a>.</li>
 <li>Review reports before sharing them, even though common secret patterns and
 environment values are scrubbed by default.</li>
 </ul>
-<p>See <a href="../reference/cli-flags.html">CLI options</a> for the full command reference.
-For automated consumers, use the <a href="../reference/artifact-schema.html">report reference</a>.</p>
+<p>See <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/cli-flags.md">CLI options</a> for the full command reference.
+For automated consumers, use the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/artifact-schema.md">report reference</a>.</p>
 
                     </main>
 

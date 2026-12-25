@@ -990,21 +990,31 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertIn("faultline-rs --good GOOD_COMMIT --bad HEAD", tutorial)
         indices = list(book.glob("searchindex-*.js"))
         self.assertEqual(len(indices), 1)
-        # External SUMMARY chapters are generated two levels above the book.
-        chapters = [book.parents[1] / path for path in (
-            "crate-map.html", "patterns/catalog.html", "scenarios/scenario_index.html",
-            "adr/0001-hexagonal-architecture.html",
-        )]
-        for path in [*book.rglob("*"), *chapters]:
+        for path in book.rglob("*"):
             if path.suffix in {".html", ".js"}:
                 text = path.read_text(encoding="utf-8")
                 self.assertFalse("faultline-cli" in text, f"Stale executable name in {path}")
                 for index in re.findall(r'path_to_searchindex_js = "(?:\.\./)*([^"/]+)"', text):
                     self.assertEqual(index, indices[0].name)
+                # A standalone copy must contain the chapters and local assets
+                # linked from each page, including both copies of the tutorial.
+                if path.suffix == ".html":
+                    for href in re.findall(r'<(?:a|link|script|img)\b[^>]*?\s(?:href|src)="([^"#?]+)', text):
+                        if not href.startswith(("https:", "http:", "mailto:", "//", "data:")):
+                            target = (path.parent / href).resolve()
+                            self.assertTrue(target.is_relative_to(book.resolve()) and target.is_file(),
+                                            f"{path} links outside the built book or to a missing file: {href}")
 
     def test_all_mixed_contracts_are_cataloged_and_exact_files_have_policy_receipts(self):
         repository = HELPER.parents[2]
         scenarios = (repository / "docs/scenarios/scenario_index.md").read_text()
+        rows = [line for line in scenarios.splitlines() if line.startswith(("| `", "| Python: "))]
+        for row in rows:
+            cells = re.split(r"(?<!\\)\|", row.strip("|"))
+            self.assertEqual(len(cells), 14, row)
+        # A blank line in a table can turn multiple rows into one paragraph.
+        atlas = repository / "docs/book/book/scenarios/scenario_index.html"
+        self.assertEqual(len(re.findall(r"<tr>\s*<td>", atlas.read_text(encoding="utf-8"))), len(rows))
         for name in unittest.defaultTestLoader.getTestCaseNames(type(self)):
             self.assertTrue("| Python: `" + name + "` |" in scenarios, "Missing Python scenario receipt: " + name)
         policy = tomllib.loads((repository / "policy/non-rust-allowlist.toml").read_text())

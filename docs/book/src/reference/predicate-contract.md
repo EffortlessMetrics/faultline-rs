@@ -2,7 +2,7 @@
 
 The predicate is the command that faultline runs at each candidate revision to determine whether the regression is present. It must follow a strict exit code contract.
 
-For the full contract, see [`docs/predicate-contract.md`](../../../../docs/predicate-contract.md) in the repository root.
+For the full contract, see [`docs/predicate-contract.md`](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/predicate-contract.md) in the repository root.
 
 ## Exit classification
 

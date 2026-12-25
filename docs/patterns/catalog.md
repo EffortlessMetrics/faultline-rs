@@ -29,7 +29,7 @@ This catalog defines the 10 named patterns that govern the faultline repository'
 
 **Anti-example:** Adding a new property test to `faultline-localization` without creating a corresponding entry in the scenario index. The CI check will catch this and fail with `"contract broken: scenario atlas"`.
 
-**Related ADRs:** [ADR-0003: Honest Localization Outcomes](../adr/0003-honest-localization-outcomes.md)
+**Related ADRs:** [ADR-0003: Honest Localization Outcomes](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md)
 **Related Scenarios:** See [Scenario Index](../scenarios/scenario_index.md)
 
 ---
@@ -59,7 +59,7 @@ This catalog defines the 10 named patterns that govern the faultline repository'
 
 **Anti-example:** Changing the confidence scoring formula in `faultline-localization` without updating or adding a property test that validates the new behavior. The mutation testing budget for `faultline-localization` is specifically designed to catch this.
 
-**Related ADRs:** [ADR-0003: Honest Localization Outcomes](../adr/0003-honest-localization-outcomes.md)
+**Related ADRs:** [ADR-0003: Honest Localization Outcomes](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md)
 **Related Scenarios:** `prop_suspect_window_confidence_cap`, `prop_first_bad_requires_direct_evidence`
 
 ---
@@ -74,7 +74,7 @@ This catalog defines the 10 named patterns that govern the faultline repository'
 
 **Anti-example:** Writing observations directly to the final path without atomic rename — a crash mid-write would leave a corrupted file that breaks resume.
 
-**Related ADRs:** [ADR-0002: Git CLI and Disposable Checkouts](../adr/0002-git-cli-and-disposable-checkouts.md)
+**Related ADRs:** [ADR-0002: Git CLI and Disposable Checkouts](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0002-git-cli-and-disposable-checkouts.md)
 **Related Scenarios:** `prepare_run_creates_directory_and_request_json`, `save_and_load_single_observation`, `integration_cached_resume_skips_cached_commits`
 
 ---
@@ -89,7 +89,7 @@ This catalog defines the 10 named patterns that govern the faultline repository'
 
 **Anti-example:** Rendering the observation timeline in commit-hash alphabetical order instead of probe sequence order — the operator needs to see the temporal flow of the investigation.
 
-**Related ADRs:** [ADR-0003: Honest Localization Outcomes](../adr/0003-honest-localization-outcomes.md)
+**Related ADRs:** [ADR-0003: Honest Localization Outcomes](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md)
 **Related Scenarios:** `prop_html_contains_required_data`, `prop_html_temporal_observation_order`, `prop_operator_code_exit_code_mapping`
 
 ---
@@ -104,7 +104,7 @@ This catalog defines the 10 named patterns that govern the faultline repository'
 
 **Anti-example:** Configuring CI to ignore property test failures or automatically accepting golden snapshot changes without human review.
 
-**Related ADRs:** [ADR-0003: Honest Localization Outcomes](../adr/0003-honest-localization-outcomes.md)
+**Related ADRs:** [ADR-0003: Honest Localization Outcomes](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md)
 **Related Scenarios:** `prop_schema_drift_detection`, all `proptest!` blocks in the workspace
 
 ---

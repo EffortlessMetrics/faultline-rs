@@ -22,12 +22,20 @@ The [release record](https://github.com/EffortlessMetrics/faultline-rs/issues/12
 tracks exact revisions, platforms, archives and registry evidence. Historical
 platform results below do not establish a new build's platform coverage.
 
+On 2026-12-25, Rust 1.93.1 ran the six-package matrix against candidate
+[`82d1bdf`](https://github.com/EffortlessMetrics/faultline-rs/commit/82d1bdfe017ac7a342d9904b654ae40ab3ba92d1).
+[Native Windows](https://github.com/EffortlessMetrics/faultline-rs/actions/runs/51796278384/job/160128942359)
+passed 191 tests and [Linux under WSL2](https://github.com/EffortlessMetrics/faultline-rs/actions/runs/51796278384/job/160128941937)
+passed 196. Each platform skipped one fixture documentation example.
+The SIGINT test runs only on Linux.
+
 | Scenario | Status | Test or entry point | Evidence required |
 |----------|--------|---------------------|-------------------|
-| Ordered prefix and residual attribution | implemented | `queue_contract.rs`, `queue_recovery.rs` | One boundary per PR under all three strategies. A different failure cannot implicate an earlier PR. |
-| Uncertain, conflicting or exhausted evidence | implemented | `queue_contract.rs` | Skipped head remains incomplete. Conflicting CI results require a fresh check. Each retry consumes the global budget. |
-| Refusal and stale plan | implemented | `queue_cli.rs`, [two-entry example](merge-queue-recovery.md#try-it-in-a-temporary-repository) | A verified reconstruction exits 0. A stale generation or failed fidelity exits 1. Invalid schemas or partitions exit 4 before checks. |
-| Report redaction and cancellation | implemented | `queue_cli.rs`, `interrupt.rs` | Environment and output opt-outs are independent. Linux noninteractive SIGINT exits 130 and leaves no probe or linked checkout. |
+| Ordered prefix and residual attribution | verified | `queue_contract.rs`, `queue_recovery.rs` | One boundary per PR under all three strategies. A different failure cannot implicate an earlier PR. |
+| Uncertain, conflicting or exhausted evidence | verified | `queue_contract.rs` | Skipped head remains incomplete. Conflicting CI results require a fresh check. Each retry consumes the global budget. |
+| Refusal and stale plan | verified | `queue_cli.rs`, [two-entry example](merge-queue-recovery.md#try-it-in-a-temporary-repository) | A verified reconstruction exits 0. A stale generation or failed fidelity exits 1. Invalid schemas or partitions exit 4 before checks. |
+| Report redaction | verified | `queue_cli.rs`, `loading_e2e.rs` | Environment and output opt-outs are independent. |
+| Linux cancellation | verified on WSL2 | `interrupt.rs` | Noninteractive SIGINT exits 130 and leaves no probe or linked checkout. |
 | Exact install | release gate | [Registry verification](../../RELEASE.md#verify-the-published-cli) | Match 15 checksums, install the exact version outside the checkout and repeat positive and negative controls. |
 
 ## Diagnostic correctness

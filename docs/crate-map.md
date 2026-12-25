@@ -1,6 +1,6 @@
 # Crate Map
 
-The [0.1.0 release plan](../.github/release-0.1.0.json) includes 15 public
+The [0.1.0 release plan](https://github.com/EffortlessMetrics/faultline-rs/blob/main/.github/release-0.1.0.json) includes 15 public
 packages. The three private members are `faultline-fixtures`, `faultline-qual`
 and `xtask`. The table lists responsibilities, principal dependencies and
 verification techniques.
@@ -65,4 +65,4 @@ Tooling: xtask (+smoke, +docs-check, +check-scenarios, +export-*)
 - Export adapters (`faultline-sarif`, `faultline-junit`) depend only on `faultline-types`
 - `xtask` uses `faultline-types` and `faultline-queue` for schema generation
 
-See also: [Architecture](architecture.md), [Verification Matrix](verification-matrix.md)
+See also: [Architecture](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/architecture.md), [Verification Matrix](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/verification-matrix.md)

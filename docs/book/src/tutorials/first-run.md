@@ -34,7 +34,7 @@ faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
 For a different check, replace `cargo test` with your command. Choose the shell
 with `--shell` when needed. To run a program directly, use `--program` and supply
 each argument with `--arg`.
-The [command contract](../reference/predicate-contract.md) explains passing,
+The [command contract](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/predicate-contract.md) explains passing,
 failing, skipped and timed-out checks.
 
 ## Read the evidence
@@ -58,7 +58,7 @@ a range rather than one commit.
 - Use `--retries` for a command that sometimes changes its result.
 - Repeat the command to reuse cached observations. Add `--force` to invalidate
   them and retest, or `--fresh` to delete this run and start over.
-  See [run modes](../reference/cli-flags.md#run-mode-flags).
+  See [run modes](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/cli-flags.md#run-mode-flags).
 - If a later change may have repaired an earlier failure, use
   `--monotonicity exhaustive` and check whether the budget covered the sequence.
 - For a failed merge group, try the [two-entry queue example](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository).
@@ -66,5 +66,5 @@ a range rather than one commit.
 - Review reports before sharing them, even though common secret patterns and
   environment values are scrubbed by default.
 
-See [CLI options](../reference/cli-flags.md) for the full command reference.
-For automated consumers, use the [report reference](../reference/artifact-schema.md).
+See [CLI options](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/cli-flags.md) for the full command reference.
+For automated consumers, use the [report reference](https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/artifact-schema.md).

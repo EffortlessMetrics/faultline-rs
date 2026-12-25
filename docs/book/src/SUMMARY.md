@@ -27,7 +27,7 @@
 
 ---
 
-- [Pattern Catalog](../../patterns/catalog.md)
-- [Scenario Atlas](../../scenarios/scenario_index.md)
-- [Crate Map](../../crate-map.md)
-- [ADR Index](../../adr/0001-hexagonal-architecture.md)
+- [Pattern Catalog](patterns/catalog.md)
+- [Scenario Atlas](scenarios/scenario_index.md)
+- [Crate Map](crate-map.md)
+- [ADR Index](adr/0001-hexagonal-architecture.md)

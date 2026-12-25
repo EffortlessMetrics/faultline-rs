@@ -121,7 +121,9 @@ Before unification, CLI commands loaded `report.json` (internal tier) while xtas
 
 | Command | Report Resolution |
 |---------|-------------------|
-| `faultline-rs` | Parses the request, wires adapters and runs localization or `queue diagnose` and `queue verify`. Report tools include `reproduce`, `diff-runs`, `inspect-run`, `export-markdown` and `bundle`. See [exit codes](book/src/reference/exit-codes.md). |
+| `faultline-rs` (localize) | Generates the history report. |
+| `faultline-rs queue diagnose` | Reads the queue manifest and writes a recovery report. |
+| `faultline-rs queue verify` | Reads the current manifest and a plan or recovery report, then writes a verification artifact. |
 | `faultline-rs reproduce` | Shared Report_Locator |
 | `faultline-rs export-markdown` | Shared Report_Locator |
 | `faultline-rs diff-runs` | Shared Report_Locator (direct file) |
