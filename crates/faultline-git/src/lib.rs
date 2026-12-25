@@ -44,6 +44,9 @@ fn git_command(dir: &Path) -> Command {
     for variable in faultline_ports::REPOSITORY_GIT_VARIABLES {
         command.env_remove(variable);
     }
+    // Report and probe the object named by the recorded commit, even if
+    // the operator has local replacement refs.
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command
 }
 
@@ -145,7 +148,7 @@ impl GitAdapter {
         ))
     }
 
-    fn git_output(&self, args: Vec<OsString>) -> Result<String> {
+    fn git_bytes(&self, args: Vec<OsString>) -> Result<Vec<u8>> {
         let output = git_command(&self.repo_root)
             .args(args)
             .output()
@@ -157,9 +160,14 @@ impl GitAdapter {
             ));
         }
 
+        Ok(output.stdout)
+    }
+
+    fn git_output(&self, args: Vec<OsString>) -> Result<String> {
+        let bytes = self.git_bytes(args)?;
         // PathChange stores UTF-8 text. Replacing invalid bytes could merge
         // two different names and assign both to the same owner.
-        let stdout = std::str::from_utf8(&output.stdout).map_err(|err| {
+        let stdout = std::str::from_utf8(&bytes).map_err(|err| {
             FaultlineError::Git(format!(
                 "cannot represent non-UTF-8 Git output in a report: {err}"
             ))
@@ -168,16 +176,7 @@ impl GitAdapter {
     }
 
     fn git_status(&self, args: Vec<OsString>) -> Result<()> {
-        let output = git_command(&self.repo_root)
-            .args(args)
-            .output()
-            .map_err(|err| FaultlineError::Git(err.to_string()))?;
-        if !output.status.success() {
-            return Err(FaultlineError::Git(
-                String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            ));
-        }
-        Ok(())
+        self.git_bytes(args).map(|_| ())
     }
 
     fn resolve_revision(&self, spec: &RevisionSpec) -> Result<CommitId> {
@@ -258,13 +257,16 @@ impl GitAdapter {
             .args([
                 "log",
                 "--since=90 days ago",
+                // Include the identity of parents outside the window. Git
+                // omits diffs against parents with the merge's tree.
+                "--boundary",
                 // One record per parent that a merge differs from.
                 "--diff-merges=separate",
                 "--root",
                 "--name-only",
                 "-z",
                 // The leading NUL marks a new record: file names are not empty.
-                "--format=%x00%H%x00%T%x00%P%x00%aN",
+                "--format=%x00%m%x00%H%x00%T%x00%P%x00%aN",
                 // User settings must not change what is listed.
                 "--no-renames",
                 "--no-relative",
@@ -293,6 +295,7 @@ impl GitAdapter {
 
 /// A commit from [`GitAdapter::recent_changes`].
 struct LoggedCommit<'a> {
+    boundary: bool,
     id: String,
     tree: String,
     /// One empty id for a root commit, which Git compares with an empty tree.
@@ -324,9 +327,11 @@ fn parse_changes<'a>(
             let mut header = || -> std::io::Result<String> {
                 Ok(String::from_utf8_lossy(&next_field()?.unwrap_or_default()).into_owned())
             };
+            let boundary = header()? == "-";
             let (id, tree, parents, author) = (header()?, header()?, header()?, header()?);
             if commits.last().is_none_or(|commit| commit.id != id) {
                 commits.push(LoggedCommit {
+                    boundary,
                     id,
                     tree,
                     parents: parents.split(' ').map(String::from).collect(),
@@ -367,7 +372,11 @@ fn count_authors<'a, 'c>(
         .map(|commit| (commit.id.as_str(), commit))
         .collect();
     let mut unvisited_children: HashMap<&str, usize> = HashMap::new();
-    for parent in commits.iter().flat_map(|commit| &commit.parents) {
+    for parent in commits
+        .iter()
+        .filter(|commit| !commit.boundary)
+        .flat_map(|commit| &commit.parents)
+    {
         *unvisited_children.entry(parent).or_insert(0) += 1;
     }
     let mut counts: HashMap<&'a str, HashMap<&'c str, usize>> = HashMap::new();
@@ -380,6 +389,11 @@ fn count_authors<'a, 'c>(
         ready.push(head);
     }
     while let Some(commit) = ready.pop() {
+        // Boundary records supply tree identities only. Their authors and
+        // ancestors fall outside the requested history.
+        if commit.boundary {
+            continue;
+        }
         for parent in &commit.parents {
             if let Some(children) = unvisited_children.get_mut(parent.as_str()) {
                 *children = children.saturating_sub(1);
@@ -391,24 +405,14 @@ fn count_authors<'a, 'c>(
         let Some(mut remaining) = reached.remove(commit.id.as_str()) else {
             continue;
         };
-        // Match the listed changes to parents. The tree of a parent older than
-        // the period is unknown, so the count tells whether it was left out.
-        let same_tree = |parent: &String| {
-            by_id
-                .get(parent.as_str())
-                .is_some_and(|parent| parent.tree == commit.tree)
-        };
-        let known_same = commit.parents.iter().filter(|id| same_tree(id)).count();
-        let mut unknown_same = commit
-            .parents
-            .len()
-            .saturating_sub(commit.changes.len() + known_same);
+        // Compare the actual trees, including those at the cutoff.
+        // The number of omitted diffs alone cannot identify their parents.
         let mut changes = commit.changes.iter();
         for parent in &commit.parents {
-            let changed = if same_tree(parent) {
-                None
-            } else if unknown_same > 0 && !by_id.contains_key(parent.as_str()) {
-                unknown_same -= 1;
+            let changed = if by_id
+                .get(parent.as_str())
+                .is_some_and(|p| p.tree == commit.tree)
+            {
                 None
             } else {
                 changes.next()
@@ -748,7 +752,7 @@ impl HistoryPort for GitAdapter {
                     .into_iter()
                     .flatten()
                     // Break ties by name so the same history always yields the same hint.
-                    .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+                    .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
                     .map(|(name, _)| name.to_string());
                 (path.clone(), author)
             })
@@ -946,7 +950,7 @@ impl GitAdapter {
     /// time: a linked worktree can have different config from its parent.
     fn checkout_settings(&self, mut context: Vec<OsString>) -> Result<Vec<OsString>> {
         context.extend(CHECKOUT_SETTINGS.map(OsString::from));
-        let names = self.git_output(
+        let names = self.git_bytes(
             context
                 .iter()
                 .cloned()
@@ -954,8 +958,14 @@ impl GitAdapter {
                 .collect(),
         )?;
         let mut seen = HashSet::new();
-        for key in names.split('\0') {
-            if key.starts_with("hook.") && key.ends_with(".event") && seen.insert(key) {
+        for raw in names.split(|&byte| byte == 0) {
+            // An unrelated branch or remote name may be arbitrary bytes.
+            if raw.starts_with(b"hook.") && raw.ends_with(b".event") && seen.insert(raw) {
+                let key = std::str::from_utf8(raw).map_err(|error| {
+                    FaultlineError::Git(format!(
+                        "cannot safely disable a non-UTF-8 Git hook: {error}"
+                    ))
+                })?;
                 if key.contains('=') || key.contains(['\r', '\n']) {
                     return Err(FaultlineError::Git(
                         "cannot safely disable a configured Git hook".to_owned(),
@@ -974,6 +984,7 @@ impl GitAdapter {
         add.push(checkout.path.as_os_str().to_os_string());
         add.push(OsString::from(checkout.commit.0.clone()));
         self.git_status(add)?;
+        self.bind_registration(checkout)?;
 
         // Then fill it as `worktree add` does. Naming the directories, as Git
         // does internally, avoids an ownership check on the new directory.
@@ -1026,12 +1037,11 @@ impl CheckoutPort for GitAdapter {
 #[cfg(test)]
 mod test_support {
     use std::path::Path;
-    use std::process::Command;
 
     pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     pub(super) fn git_cmd(dir: &Path, args: &[&str]) -> TestResult<String> {
-        let out = Command::new("git").args(args).current_dir(dir).output()?;
+        let out = super::git_command(dir).args(args).output()?;
         if !out.status.success() {
             return Err(format!(
                 "git {args:?} failed: {}",
@@ -2230,7 +2240,7 @@ mod codeowners_integration_tests {
     fn commit_as(dir: &Path, author: &str, days: u64) -> TestResult {
         git_cmd(dir, &["add", "-A"])?;
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() - days * 86_400;
-        let output = Command::new("git")
+        let output = git_command(dir)
             .args(["commit", "--allow-empty", "-m", author])
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", author)
@@ -2267,6 +2277,48 @@ mod codeowners_integration_tests {
             }
         }
         Ok(best.map(|(name, _)| name.to_string()))
+    }
+
+    #[test]
+    fn blame_frequency_identifies_the_omitted_octopus_parent_across_the_cutoff() -> TestResult {
+        let repo = GitRepoBuilder::new()?.build()?;
+        let dir = repo.dir.path();
+        fs::write(dir.join("f"), "original")?;
+        commit_as(dir, "FirstOld", 200)?;
+        let first = git_cmd(dir, &["rev-parse", "HEAD"])?;
+        fs::write(dir.join("f"), "kept")?;
+        fs::write(dir.join("other"), "recent")?;
+        commit_as(dir, "Recent", 2)?;
+        let second = git_cmd(dir, &["rev-parse", "HEAD"])?;
+        git_cmd(dir, &["switch", "--detach", &first])?;
+        fs::write(dir.join("f"), "kept")?;
+        fs::write(dir.join("other"), "third")?;
+        commit_as(dir, "ThirdOld", 130)?;
+        let third = git_cmd(dir, &["rev-parse", "HEAD"])?;
+        // Only the third parent has the identical tree. Only the second is
+        // recent. Both have the merge's version of f, so Git follows the second.
+        let merge = git_cmd(
+            dir,
+            &[
+                "commit-tree",
+                "HEAD^{tree}",
+                "-p",
+                &first,
+                "-p",
+                &second,
+                "-p",
+                &third,
+                "-m",
+                "three parents",
+            ],
+        )?;
+        git_cmd(dir, &["switch", "--detach", &merge])?;
+        let expected = owner_from_path_log(dir, "f")?;
+        faultline_fixtures::ensure_eq!(expected.as_deref(), Some("Recent"));
+        let owners = GitAdapter::new(dir)?.blame_frequency(&["f".into(), "other".into()])?;
+        faultline_fixtures::ensure_eq!(owners.get("f"), Some(&expected));
+        faultline_fixtures::ensure_eq!(owners.get("other"), Some(&None));
+        Ok(())
     }
 
     #[test]
@@ -2629,6 +2681,38 @@ mod checkout_fidelity_tests {
                 "{variables:?} must not let a checkout rewrite the user's index"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn checkout_uses_the_original_object_despite_local_replacement_refs() -> TestResult {
+        let (repo, original) = two_directory_repo()?;
+        let root = repo.dir.path();
+        fs::write(root.join("a/one.txt"), "replacement\n")?;
+        git_cmd(root, &["commit", "-am", "replacement"])?;
+        git_cmd(root, &["replace", &original.0, "HEAD"])?;
+        let adapter = GitAdapter::new(root)?;
+        let checkout = adapter.checkout_revision(&original)?;
+        let contents = fs::read_to_string(checkout.path.join("a/one.txt"))?;
+        adapter.cleanup_checkout(&checkout)?;
+        faultline_fixtures::ensure_eq!(contents.trim(), "tracked");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkout_ignores_unrelated_non_utf8_config_keys() -> TestResult {
+        use std::io::Write;
+        let (repo, head) = two_directory_repo()?;
+        let root = repo.dir.path();
+        let mut config = fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(".git/config"))?;
+        config.write_all(b"[branch \"old-\xff\"]\n\tremote = origin\n")?;
+        drop(config);
+        let adapter = GitAdapter::new(root)?;
+        let checkout = adapter.checkout_revision(&head)?;
+        adapter.cleanup_checkout(&checkout)?;
         Ok(())
     }
 

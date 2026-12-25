@@ -13,7 +13,9 @@ use faultline_types::{
 /// scratch checkout overwrite the user's index. `GIT_CONFIG_PARAMETERS` and
 /// `GIT_CONFIG_COUNT` stay inherited, as Git does for submodules: they carry
 /// settings such as credentials and `safe.directory`, not a location.
-pub const REPOSITORY_GIT_VARIABLES: [&str; 13] = [
+/// The adapters also set `GIT_NO_REPLACE_OBJECTS=1` so a local replacement
+/// cannot change which tree a recorded object ID denotes.
+pub const REPOSITORY_GIT_VARIABLES: [&str; 12] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
     "GIT_CONFIG",
@@ -21,7 +23,6 @@ pub const REPOSITORY_GIT_VARIABLES: [&str; 13] = [
     "GIT_GRAFT_FILE",
     "GIT_IMPLICIT_WORK_TREE",
     "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
     "GIT_OBJECT_DIRECTORY",
     "GIT_PREFIX",
     "GIT_REPLACE_REF_BASE",

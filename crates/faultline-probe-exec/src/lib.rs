@@ -1128,6 +1128,7 @@ fn build_command(probe: &ProbeSpec) -> Command {
     for variable in faultline_ports::REPOSITORY_GIT_VARIABLES {
         command.env_remove(variable);
     }
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
     // Operator-supplied settings take precedence over inherited defaults.
     command.envs(env.iter().map(|(key, value)| (key, value)));
     command

@@ -13,14 +13,48 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn probe_does_not_inherit_repository_git_variables() -> TestResult {
     let Some(root) = std::env::var_os(INNER) else {
         let repo = tempfile::tempdir()?;
-        if !Command::new("git")
-            .current_dir(repo.path())
-            .args(["init", "-q"])
-            .status()?
-            .success()
-        {
+        let fixture_git = || {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(repo.path());
+            for key in faultline_ports::REPOSITORY_GIT_VARIABLES {
+                cmd.env_remove(key);
+            }
+            cmd
+        };
+        if !fixture_git().args(["init", "-q"]).status()?.success() {
             return Err("git init failed".into());
         }
+        // HEAD would resolve to replacement bytes if the predicate enables
+        // local replace refs, even when the checkout contains the real tree.
+        let git = |args: &[&str]| -> TestResult {
+            let result = fixture_git()
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()?;
+            if !result.status.success() {
+                return Err(format!(
+                    "git {args:?} failed: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                )
+                .into());
+            }
+            Ok(())
+        };
+        std::fs::write(repo.path().join("file.txt"), "replacement\n")?;
+        git(&["add", "file.txt"])?;
+        git(&["commit", "-qm", "old"])?;
+        std::fs::write(repo.path().join("file.txt"), "tracked\n")?;
+        git(&["commit", "-qam", "new"])?;
+        git(&["replace", "HEAD", "HEAD~1"])?;
         let mut child = Command::new(std::env::current_exe()?);
         child
             .args([
@@ -29,6 +63,7 @@ fn probe_does_not_inherit_repository_git_variables() -> TestResult {
                 "--nocapture",
             ])
             .env(INNER, repo.path())
+            .env_remove("GIT_NO_REPLACE_OBJECTS")
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "faultline.fixture")
             .env("GIT_CONFIG_VALUE_0", "retained");
@@ -65,6 +100,7 @@ fn probe_does_not_inherit_repository_git_variables() -> TestResult {
             vec![("GIT_INDEX_FILE".to_owned(), "chosen-index".to_owned())],
         ),
         (vec!["config", "faultline.fixture"], "retained", vec![]),
+        (vec!["show", "HEAD:file.txt"], "tracked", vec![]),
     ] {
         let executable = ProbeSpec::Exec {
             kind: ProbeKind::Custom,

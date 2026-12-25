@@ -10,7 +10,7 @@ This document specifies only what changes relative to the existing codebase. It 
 
 1. **Remove `edge_refine_threshold`** — the field exists in `SearchPolicy` but is unused. Rather than implement edge refinement for v0.1, remove the dead field to keep the contract honest.
 2. **Add `MaxProbesExhausted` ambiguity reason** — when the probe budget runs out before convergence, the engine currently stops silently. A new `AmbiguityReason` variant makes this explicit.
-3. **Add `schema_version` to `AnalysisReport`** — freeze at `"0.1.0"` so future readers can detect format incompatibilities.
+3. **Add `schema_version` to `AnalysisReport`** — use `ANALYSIS_REPORT_SCHEMA_VERSION` so future readers can detect format incompatibilities.
 4. **Sequence-indexed observations owned by app/store** — add a `sequence_index: u64` field to `ProbeObservation`. The app layer assigns sequence indices as probes are executed; the store persists them in order. The localization engine consumes and respects observation order but does not own index assignment. This ensures sequence order survives resume, rerender, and export paths.
 5. **Atomic persistence** — all `FileRunStore` writes use temp-file-plus-rename to prevent corruption from interrupted writes.
 6. **Single writer per fingerprint** — an operating-system lock beside the run directory protects local writers during preparation, updates and fresh starts.
@@ -92,7 +92,7 @@ impl Default for SearchPolicy {
 
 ```rust
 pub struct AnalysisReport {
-    pub schema_version: String,  // NEW: "0.1.0"
+    pub schema_version: String,  // ANALYSIS_REPORT_SCHEMA_VERSION
     // ... all existing fields unchanged ...
 }
 ```
@@ -109,14 +109,19 @@ pub struct ProbeObservation {
 }
 ```
 
-**`RunHandle`**: Add version metadata.
+**`RunHandle`** carries version metadata and an optional process-local lease.
+A successful `prepare_run` issues a new lease, even when the same store
+already holds the file lock. Cloning the handle preserves authority.
+Serialization omits the lease so loading a prior run cannot authorize writes.
 
 ```rust
 pub struct RunHandle {
+    #[serde(skip)]
+    pub lease: Option<RunLease>,
     pub id: String,
     pub root: PathBuf,
     pub resumed: bool,
-    pub schema_version: String,  // NEW: "0.1.0"
+    pub schema_version: String,  // ANALYSIS_REPORT_SCHEMA_VERSION
     pub tool_version: String,    // NEW: from Cargo.toml
 }
 ```
@@ -154,9 +159,9 @@ impl LocalizationSession {
 
 `GitAdapter::new` checks that Git is available, resolves the working tree root with `git rev-parse` and prepares the scratch directory there. Repository-specific Git environment variables inherited from the caller cannot select a different working tree. The adapter rejects symlinks in place of `.faultline` or `scratch`.
 
-**Checkout ownership** starts with an exclusively created, locked `.owner` record and a unique empty reservation under `.faultline/scratch/`. The issuing adapter and its clones share the live checkout list. They remove registered worktrees through Git. If Git refuses, the files and record remain for inspection with `git worktree list --porcelain`. Only an empty reservation can be removed directly.
+**Checkout ownership** starts with an exclusively created, locked `.owner` record and a unique empty reservation under `.faultline/scratch/`. After registration, the adapter writes a matching `faultline-owner` file in the per-worktree Git admin directory. The issuing adapter and its clones share the live checkout list. They remove registered worktrees through Git. If Git refuses, the files and record remain for inspection with `git worktree list --porcelain`. Only an empty reservation can be removed directly.
 
-**Crash recovery** requires the generated directory name, a matching record, an available OS lock and an age beyond the maximum probe timeout plus one hour. Git verifies registration during removal. Startup leaves unknown directories, legacy markers, recent records and locked checkouts alone. This protects independent local investigations. It does not sandbox trusted probe commands or other filesystem writers.
+**Crash recovery** requires the generated directory name, a matching record, an available OS lock and an age beyond the maximum probe timeout plus one hour. The record must match the private registration file before Git is asked to remove the checkout. Moving a worktree leaves that registration with the moved worktree. Startup leaves unknown directories, legacy markers, recent records and locked checkouts alone. This protects independent local investigations. It does not sandbox trusted probe commands or other filesystem writers.
 
 ### 6. faultline-probe-exec — Changes
 
@@ -195,7 +200,7 @@ The truncation limit is configurable via `ProbeSpec` (add `output_truncation_byt
 
 ### 7. faultline-store — Changes
 
-**Atomic writes** use a unique `tempfile::NamedTempFile` in the destination directory. `persist` replaces the target only after the full write. Each failed writer removes only its own temporary file.
+**Atomic writes** use a unique `tempfile::NamedTempFile` in the destination directory. `persist` replaces the target only after the full write. Each failed writer removes only its own temporary file. For a new `.gitignore`, `persist_noclobber` installs complete rules while preserving an existing file.
 
 **Lock lifetime** extends from `prepare_run` to a successful `save_report`, last owner drop or process exit. A failed initial setup releases its acquisition. See [lock file semantics](#lock-file-semantics).
 
@@ -312,7 +317,7 @@ pub struct FixtureRepo {
 | Type | Field | Change |
 |------|-------|--------|
 | `SearchPolicy` | `edge_refine_threshold` | REMOVED |
-| `AnalysisReport` | `schema_version` | ADDED (`String`, default `"0.1.0"`) |
+| `AnalysisReport` | `schema_version` | `String`, default `ANALYSIS_REPORT_SCHEMA_VERSION` |
 | `ProbeObservation` | `sequence_index` | ADDED (`u64`) |
 | `ProbeObservation` | `signal_number` | ADDED (`Option<i32>`) |
 | `ProbeObservation` | `probe_command` | ADDED (`String`) |

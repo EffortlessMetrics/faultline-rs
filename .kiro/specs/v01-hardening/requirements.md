@@ -90,7 +90,7 @@ Key observations about the current state that motivate these requirements:
 
 1. WHEN the Git_Adapter is constructed, THE Git_Adapter SHALL verify that the target path is a Git repository by running `git rev-parse --git-dir` and SHALL return a clear error if the path is not a Git repository.
 2. WHEN the Git_Adapter is constructed, THE Git_Adapter SHALL verify that the `git` binary is available on the system PATH and SHALL return a clear error if `git` is not found.
-3. WHEN the Git_Adapter starts, it SHALL reclaim only expired Faultline scratch worktrees with a matching ownership record, an available exclusive lease and a valid Git registration. Live, recent, unmarked and unfamiliar directories SHALL survive.
+3. WHEN the Git_Adapter starts, it SHALL reclaim only expired Faultline scratch worktrees with an available exclusive lease and matching ownership records beside the checkout and inside its Git registration. Live, recent, unmarked and unfamiliar directories SHALL survive.
 4. WHEN a checkout is released, only the issuing adapter or its clones SHALL remove it through Git. An empty reservation that failed before registration may be removed directly.
 5. THE Git_Adapter SHALL include tests for: ancestry-path linearization, first-parent linearization, rename handling in `changed_paths`, deleted file handling in `changed_paths`, and merge-heavy history linearization.
 6. IF Git refuses removal, THEN the adapter SHALL preserve the checkout and record for repair and report the failure. Startup SHALL warn and continue if an expired worktree cannot be removed.
@@ -115,8 +115,8 @@ Key observations about the current state that motivate these requirements:
 
 #### Acceptance Criteria
 
-1. WHEN the Run_Store writes run data, it SHALL create a unique temporary file in the destination directory and atomically replace the target. An unrelated temporary file SHALL survive.
-2. WHEN preparing a run, THE Run_Store SHALL acquire an exclusive operating-system lock on `{fingerprint}.lock` beside the run directory. Other stores and processes SHALL be refused while that lock is held, including during `--fresh`. The PID in `{fingerprint}/.lock` is diagnostic only. Separate fingerprints may run concurrently.
+1. WHEN the Run_Store writes run data, it SHALL create a unique temporary file in the destination directory and atomically replace the target. An unrelated temporary file SHALL survive. A generated `.gitignore` SHALL become visible only with complete rules and SHALL preserve an existing file.
+2. WHEN preparing a run, THE Run_Store SHALL acquire an exclusive operating-system lock on `{fingerprint}.lock` beside the run directory. Other stores and processes SHALL be refused while that lock is held, including during `--fresh`. The PID in `{fingerprint}/.lock` is diagnostic only. Separate fingerprints may run concurrently. Each successful preparation SHALL replace the write lease. An older or deserialized handle SHALL NOT delete, update or release the new run.
 3. THE Run_Store SHALL release a new lock on setup failure, on successful report save, or when its last owning clone is dropped. The OS releases the lock at process exit. The lock file itself stays in place.
 4. THE Run_Store SHALL persist the package version and `ANALYSIS_REPORT_SCHEMA_VERSION` separately in the Run_Directory metadata and run handle.
 5. THE Run_Store SHALL preserve observations in Sequence_Index order rather than sorting by commit hash string.

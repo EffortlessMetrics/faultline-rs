@@ -397,6 +397,30 @@ fn markdown_cell(value: &str) -> String {
     cell
 }
 
+/// A code span treats printable backslashes literally. GFM table parsing
+/// still requires a backslash before each pipe. Pick a delimiter longer
+/// than any run of backticks in the path.
+fn markdown_path(path: &str) -> String {
+    let longest = path.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.saturating_add(1));
+    let mut cell = String::new();
+    for ch in path.chars() {
+        match ch {
+            '|' => cell.push_str("\\|"),
+            c if c.is_control() => cell.extend(c.escape_default()),
+            c => cell.push(c),
+        }
+    }
+    let needs_pad = cell.starts_with('`')
+        || cell.ends_with('`')
+        || (cell.starts_with(' ') && cell.ends_with(' ') && !cell.trim().is_empty());
+    if needs_pad {
+        format!("{fence} {cell} {fence}")
+    } else {
+        format!("{fence}{cell}{fence}")
+    }
+}
+
 /// Render a Markdown dossier from an analysis report.
 /// Applies `redact_report()` under `policy` before rendering, so the emitted
 /// markdown never contains env values or known secret patterns. Never fails —
@@ -471,9 +495,9 @@ pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> Str
             };
             let owner = entry.owner_hint.as_deref().unwrap_or("—");
             md.push_str(&format!(
-                "| {} | `{}`{} | {} | {:?} | {} |\n",
+                "| {} | {}{} | {} | {:?} | {} |\n",
                 entry.priority_score,
-                markdown_cell(&entry.path),
+                markdown_path(&entry.path),
                 exec_marker,
                 markdown_cell(&entry.surface_kind),
                 entry.change_status,
@@ -661,6 +685,25 @@ mod tests {
         faultline_fixtures::ensure!(
             md.contains("line") && md.contains("next") && md.contains("end")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn markdown_path_preserves_backslashes_and_selects_a_longer_code_fence() -> TestResult {
+        let mut report = canonical_fixture_report();
+        for (path, display) in [
+            (r"src/a\b.rs", r"`src/a\b.rs`"),
+            (r"`src/a``b.rs`", r"``` `src/a``b.rs` ```"),
+            ("src/first\nsecond|name.rs", r"`src/first\nsecond\|name.rs`"),
+        ] {
+            report
+                .suspect_surface
+                .first_mut()
+                .ok_or("missing suspect")?
+                .path = path.into();
+            let md = render_markdown(&report, &RedactionPolicy::default_safe());
+            faultline_fixtures::ensure!(md.contains(display), "missing {display}");
+        }
         Ok(())
     }
 

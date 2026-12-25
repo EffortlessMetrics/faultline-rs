@@ -877,8 +877,25 @@ pub fn compare_runs(left: &AnalysisReport, right: &AnalysisReport) -> RunCompari
     }
 }
 
+/// Process-local identity for one successful preparation. Only clones of
+/// the same live lease compare equal. A serialized report carries no lease.
+#[derive(Debug, Clone, Default)]
+pub struct RunLease(std::sync::Arc<()>);
+
+impl PartialEq for RunLease {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for RunLease {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunHandle {
+    /// Retain this handle or a clone for writes. Deserialized handles have
+    /// no write authority. Adapters without leases may set this to `None`.
+    #[serde(skip)]
+    pub lease: Option<RunLease>,
     pub id: String,
     pub root: PathBuf,
     pub resumed: bool,
@@ -1336,6 +1353,7 @@ mod tests {
             execution_surfaces: vec![],
         });
         assert_serialize_deserialize_debug_clone_partialeq_eq(&RunHandle {
+            lease: None,
             id: "r".into(),
             root: PathBuf::from("/tmp"),
             resumed: false,

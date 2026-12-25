@@ -1,6 +1,6 @@
 use faultline_ports::RunStorePort;
 use faultline_types::{
-    AnalysisReport, AnalysisRequest, FaultlineError, ProbeObservation, Result, RunHandle,
+    AnalysisReport, AnalysisRequest, FaultlineError, ProbeObservation, Result, RunHandle, RunLease,
 };
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions, TryLockError};
@@ -20,18 +20,46 @@ fn atomic_write(target: &Path, content: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Publish complete ignore rules. A failed write can leave only a temporary
+/// file, and a concurrent creator or an operator's own file always wins.
+fn ensure_ignore_file(root: &Path) -> Result<()> {
+    let path = root.join(".gitignore");
+    if !path.try_exists()? {
+        let mut temp = tempfile::NamedTempFile::new_in(root)?;
+        let fingerprint = "[0-9a-f]".repeat(16);
+        writeln!(temp, "/.gitignore\n/{fingerprint}/\n/{fingerprint}.lock")?;
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(()),
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.error.into()),
+        }
+    }
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(FaultlineError::Store(format!(
+            "expected a regular ignore file at {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// An exclusive operating-system lock on one run.
 ///
 /// The operating system drops the lock when the owning process ends, however
 /// it ends, so a lock can never be stale and PID liveness is never consulted.
 #[derive(Debug)]
-struct RunLock(same_file::Handle);
+struct RunLock {
+    file: same_file::Handle,
+    lease: Option<RunLease>,
+}
 
 impl RunLock {
     /// A replacement directory can have exactly the same canonical path,
     /// yet use a different lock. Compare the live handle with the entry.
     fn require_current(&self, path: &Path) -> Result<()> {
-        if !fs::symlink_metadata(path)?.is_file() || self.0 != same_file::Handle::from_path(path)? {
+        if !fs::symlink_metadata(path)?.is_file()
+            || self.file != same_file::Handle::from_path(path)?
+        {
             return Err(FaultlineError::Store(format!(
                 "run lock was replaced at {}",
                 path.display()
@@ -45,7 +73,7 @@ impl Drop for RunLock {
     fn drop(&mut self) {
         // Closing the file is not enough on Unix while a child process that is
         // between fork and exec still shares the descriptor, so unlock first.
-        let _unlocked = self.0.as_file().unlock();
+        let _unlocked = self.file.as_file().unlock();
     }
 }
 
@@ -53,8 +81,8 @@ impl Drop for RunLock {
 ///
 /// A run prepared by a store (or any of its clones) stays locked against every
 /// other store and process until [`RunStorePort::save_report`] succeeds or the
-/// last clone is dropped. This is a guard for one machine, not a distributed
-/// lock.
+/// last clone is dropped. Only the most recently prepared handle and its
+/// clones may write. The operating-system lock covers one machine.
 #[derive(Debug, Clone)]
 pub struct FileRunStore {
     root: PathBuf,
@@ -88,18 +116,7 @@ impl FileRunStore {
         // Pin aliases once, before opening any files, including when an
         // ancestor of the configured path is a symlink.
         let root = root.canonicalize()?;
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(root.join(".gitignore"))
-        {
-            Ok(mut ignore) => {
-                let fingerprint = "[0-9a-f]".repeat(16);
-                writeln!(ignore, "/.gitignore\n/{fingerprint}/\n/{fingerprint}.lock")?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err.into()),
-        }
+        ensure_ignore_file(&root)?;
         Ok(Self {
             root,
             locks: Arc::default(),
@@ -149,7 +166,10 @@ impl FileRunStore {
             .open(&path)?;
         match file.try_lock() {
             Ok(()) => {
-                let lock = RunLock(same_file::Handle::from_file(file)?);
+                let lock = RunLock {
+                    file: same_file::Handle::from_file(file)?,
+                    lease: None,
+                };
                 lock.require_current(&path)?;
                 locks.insert(run.id.clone(), lock);
                 Ok(true)
@@ -177,9 +197,15 @@ impl FileRunStore {
     /// Release the lock if this store holds it. The owner record goes first,
     /// so it can never be the next owner's.
     fn release_lock(&self, run: &RunHandle, locks: &mut HeldRuns) {
+        if run.root != self.run_root(&run.id)
+            || !locks
+                .get(&run.id)
+                .is_some_and(|lock| run.lease == lock.lease)
+        {
+            return;
+        }
         if let Some(lock) = locks.remove(&run.id) {
             if self.require_root().is_ok()
-                && run.root == self.run_root(&run.id)
                 && lock.require_current(&self.lock_path(run)).is_ok()
                 && require_directory(&run.root).is_ok()
             {
@@ -194,10 +220,9 @@ impl FileRunStore {
     fn require_ownership(&self, run: &RunHandle) -> Result<MutexGuard<'_, HeldRuns>> {
         let locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         self.require_root()?;
-        let Some(lock) = locks
-            .get(&run.id)
-            .filter(|_| run.root == self.run_root(&run.id))
-        else {
+        let Some(lock) = locks.get(&run.id).filter(|lock| {
+            run.lease.is_some() && lock.lease == run.lease && run.root == self.run_root(&run.id)
+        }) else {
             return Err(FaultlineError::Store(format!(
                 "run {} is not held by this store at {}",
                 run.id,
@@ -280,6 +305,7 @@ impl RunStorePort for FileRunStore {
         let run_id = request.fingerprint();
         let root = self.run_root(&run_id);
         let mut handle = RunHandle {
+            lease: None,
             id: run_id,
             root,
             resumed: false,
@@ -321,6 +347,14 @@ impl RunStorePort for FileRunStore {
             }
             return Err(error);
         }
+        // Rotate authority only after all setup writes succeeded. This also
+        // distinguishes two generations under the same OS lock during --fresh.
+        let lock = locks.get_mut(&handle.id).ok_or_else(|| {
+            FaultlineError::Store("run lock disappeared during preparation".into())
+        })?;
+        let lease = RunLease::default();
+        lock.lease = Some(lease.clone());
+        handle.lease = Some(lease);
         Ok(handle)
     }
 
@@ -696,7 +730,12 @@ mod tests {
     {
         let tmp = TempDir::new()?;
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
+            let mut command = std::process::Command::new("git");
+            for key in faultline_ports::REPOSITORY_GIT_VARIABLES {
+                command.env_remove(key);
+            }
+            command
+                .args(["-c", "core.excludesFile="])
                 .args(args)
                 .current_dir(tmp.path())
                 .output()
@@ -716,6 +755,38 @@ mod tests {
             "?? .faultline/runs/ordinary.txt\n",
             "only unrelated source should appear as untracked"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_store_open_publishes_complete_ignore_rules()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let fingerprint = "[0-9a-f]".repeat(16);
+        let rules = format!("/.gitignore\n/{fingerprint}/\n/{fingerprint}.lock\n");
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(
+            |scope| -> std::result::Result<(), Box<dyn std::error::Error>> {
+                let threads: Vec<_> = (0..6)
+                    .map(|_| {
+                        scope.spawn(|| -> Result<String> {
+                            start.wait();
+                            let _store = FileRunStore::new(tmp.path())?;
+                            Ok(fs::read_to_string(tmp.path().join(".gitignore"))?)
+                        })
+                    })
+                    .collect();
+                for thread in threads {
+                    let contents = thread.join().map_err(|_payload| "store opener failed")??;
+                    faultline_fixtures::ensure_eq!(contents, rules);
+                }
+                Ok(())
+            },
+        )?;
+        faultline_fixtures::ensure_eq!(fs::read_dir(tmp.path())?.count(), 1);
+        let nonfile = tmp.path().join("other");
+        fs::create_dir_all(nonfile.join(".gitignore"))?;
+        faultline_fixtures::ensure!(FileRunStore::new(nonfile).is_err());
         Ok(())
     }
 
@@ -943,6 +1014,30 @@ mod tests {
             !handle.root.join(".lock").exists(),
             "lock should be released after save_report"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn completion_and_fresh_preparation_invalidate_earlier_writers()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let store = FileRunStore::new(tmp.path())?;
+        let clone = store.clone();
+        let first = store.prepare_run(&sample_request())?;
+        store.save_report(&first, &sample_report())?;
+        let second = clone.prepare_run(&sample_request())?;
+        faultline_fixtures::ensure!(store.delete_run(&first).is_err());
+        faultline_fixtures::ensure!(store.save_report(&first, &sample_report()).is_err());
+        clone.delete_run(&second)?;
+        let fresh = store.prepare_run(&sample_request())?;
+        faultline_fixtures::ensure!(clone.delete_run(&second).is_err());
+        faultline_fixtures::ensure!(clone.save_report(&second, &sample_report()).is_err());
+        let loaded: RunHandle = serde_json::from_slice(&serde_json::to_vec(&fresh)?)?;
+        faultline_fixtures::ensure!(store.clear_observations(&loaded).is_err());
+        let other = FileRunStore::new(tmp.path())?;
+        faultline_fixtures::ensure!(other.prepare_run(&sample_request()).is_err());
+        clone.save_report(&fresh, &sample_report())?;
+        let _next = other.prepare_run(&sample_request())?;
         Ok(())
     }
 

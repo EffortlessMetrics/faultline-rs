@@ -506,6 +506,7 @@ struct MemoryRunStore;
 impl RunStorePort for MemoryRunStore {
     fn prepare_run(&self, request: &AnalysisRequest) -> Result<RunHandle> {
         Ok(RunHandle {
+            lease: None,
             id: request.fingerprint(),
             root: PathBuf::from("/memory/faultline-queue"),
             resumed: false,

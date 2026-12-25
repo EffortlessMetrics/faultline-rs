@@ -30,7 +30,7 @@ Requirement numbers are scoped to their section: each section maps a different r
 | Requirement | ADR/Explanation | BDD Scenario | Fixture/Harness | Artifact/Output |
 |-------------|----------------|--------------|-----------------|-----------------|
 | 1.3 Directory ownership | [Architecture](../architecture.md) | `codeowners_directory_without_trailing_slash_owns_its_contents` | CODEOWNERS with directory and file lines | Matching paths inherit owner |
-| 1.4 Recent history | [Architecture](../architecture.md) | `blame_frequency_matches_a_separate_log_for_each_path`, `blame_frequency_breaks_ties_by_name`, `blame_frequency_accepts_more_paths_than_a_command_line_holds` | Real Git history with ties and large path sets | Per-path owner hints |
+| 1.4 Recent history | [Architecture](../architecture.md) | `blame_frequency_identifies_the_omitted_octopus_parent_across_the_cutoff`, `blame_frequency_matches_a_separate_log_for_each_path`, `blame_frequency_breaks_ties_by_name`, `blame_frequency_accepts_more_paths_than_a_command_line_holds` | Real Git history with ties and large path sets | Per-path owner hints |
 
 ## Surface Analysis Requirements
 
