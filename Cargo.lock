@@ -395,7 +395,6 @@ dependencies = [
  "faultline-fixtures",
  "faultline-ports",
  "faultline-types",
- "libc",
  "proptest",
  "serde",
  "serde_json",

@@ -7,7 +7,8 @@ Primary files:
 
 Responsibilities:
 - Preserve atomic write semantics via `.tmp` + rename.
-- Preserve lock file behavior in `prepare_run` / `save_report`.
+- Hold the operating system lock on `{root}/{run_id}.lock` from `prepare_run` to `save_report`. Never delete that file; `{run_dir}/.lock` only records the owner's PID for messages.
+- Keep the store's `.gitignore`, because stored evidence is unredacted.
 - Keep observation deduplication and deterministic sorting by `sequence_index`.
 - Keep full probe log persistence in `save_probe_logs`.
 

@@ -2,107 +2,178 @@ use faultline_ports::RunStorePort;
 use faultline_types::{
     AnalysisReport, AnalysisRequest, FaultlineError, ProbeObservation, Result, RunHandle,
 };
-use std::fs;
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// Write `content` to `{target}.tmp` then atomically rename to `target`.
-/// This prevents readers from seeing a partially-written file if the process
-/// is interrupted mid-write.
+/// Use a unique file on the same volume, including for simultaneous writers.
+/// Failed writes or replacements drop only their own temporary file.
 fn atomic_write(target: &Path, content: &[u8]) -> std::io::Result<()> {
-    let tmp = target.with_extension("tmp");
-    fs::write(&tmp, content)?;
-    fs::rename(&tmp, target)?;
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing output directory")
+    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(content)?;
+    tmp.persist(target).map_err(|err| err.error)?;
     Ok(())
 }
 
-/// Check if a process with the given PID is alive.
+/// An exclusive operating-system lock on one run.
 ///
-/// This is a local-machine-only, best-effort check — not a distributed lock.
-/// On Unix, uses `kill(pid, 0)` to check process existence.
-/// On non-Unix platforms, always returns `false` (treats lock as stale).
-fn is_process_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // PIDs must be positive; negative or zero values have special meaning
-        // in kill() (process groups) and must not be used for liveness checks.
-        let pid_i32 = pid as libc::pid_t;
-        if pid_i32 <= 0 {
-            return false;
-        }
-        // SAFETY: kill with signal 0 does not send a signal — it only checks
-        // whether the process exists and we have permission to signal it.
-        // Returns 0 if we can signal, or -1 with:
-        //   ESRCH  — process does not exist (dead)
-        //   EPERM  — process exists but we lack permission (alive)
-        let ret = unsafe { libc::kill(pid_i32, 0) };
-        if ret == 0 {
-            return true;
-        }
-        // EPERM means the process exists but we can't signal it — still alive
-        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
+/// The operating system drops the lock when the owning process ends, however
+/// it ends, so a lock can never be stale and PID liveness is never consulted.
+#[derive(Debug)]
+struct RunLock(File);
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough on Unix while a child process that is
+        // between fork and exec still shares the descriptor, so unlock first.
+        let _unlocked = self.0.unlock();
     }
 }
 
-/// Acquire a lock file at `lock_path`. If a lock already exists and is held by
-/// a live process, returns an error. If the lock is stale (dead PID), removes
-/// it and re-acquires.
+/// Filesystem run store rooted at one directory.
 ///
-/// The lock file contains `{pid}\n{timestamp}` and serves as a local-machine-only,
-/// best-effort single-writer guard. It is NOT a distributed lock.
-fn acquire_lock(lock_path: &Path) -> Result<()> {
-    let current_pid = std::process::id();
-    if lock_path.exists() {
-        let content = fs::read_to_string(lock_path)?;
-        if let Some(pid_str) = content.lines().next()
-            && let Ok(pid) = pid_str.trim().parse::<u32>()
-        {
-            if pid == current_pid {
-                // Same process re-acquiring — allow it (e.g., resume)
-            } else if is_process_alive(pid) {
-                return Err(FaultlineError::Store(format!(
-                    "run locked by process {}",
-                    pid
-                )));
-            }
-        }
-        // Stale lock (dead PID or unparseable) or same-process re-entry — remove it
-        fs::remove_file(lock_path)?;
-    }
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    fs::write(lock_path, format!("{}\n{}", current_pid, timestamp))?;
-    Ok(())
-}
-
-/// Release the lock file by deleting it. Ignores errors if the file doesn't exist.
-fn release_lock(lock_path: &Path) {
-    let _ = fs::remove_file(lock_path);
-}
-
+/// A run prepared by a store (or any of its clones) stays locked against every
+/// other store and process until [`RunStorePort::save_report`] succeeds or the
+/// last clone is dropped. This is a guard for one machine, not a distributed
+/// lock.
 #[derive(Debug, Clone)]
 pub struct FileRunStore {
     root: PathBuf,
+    /// Locks held by this store, keyed by run id.
+    locks: Arc<Mutex<HeldRuns>>,
+}
+
+type HeldRuns = HashMap<String, RunLock>;
+
+fn require_directory(path: &Path) -> Result<()> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(FaultlineError::Store(format!(
+            "expected a real directory at {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 impl FileRunStore {
+    /// Open the store at `root`, creating the directory if needed.
+    ///
+    /// Stored evidence is unredacted and `root` usually lies inside the
+    /// analysed repository, so the store adds a `.gitignore` that ignores
+    /// everything in `root`, itself included. An existing file is kept as is.
     pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
-        let root = root.into();
+        let root = std::path::absolute(root.into())?;
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        require_directory(&root)?;
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(".gitignore"))
+        {
+            Ok(mut ignore) => ignore.write_all(b"*\n")?,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        }
+        Ok(Self {
+            root,
+            locks: Arc::default(),
+        })
+    }
+
+    /// Lock the run for this store, or report who holds it. Preparing a run
+    /// that this store already holds succeeds.
+    ///
+    /// The locked file sits beside the run directory and is never deleted:
+    /// `delete_run` must not drop the lock, and unlinking a locked file would
+    /// let another process lock a new file of the same name. The owner's PID
+    /// goes in a separate file because Windows denies reads of a locked one.
+    fn acquire_lock(&self, run: &RunHandle, locks: &mut HeldRuns) -> Result<bool> {
+        require_directory(&self.root)?;
+        if locks.contains_key(&run.id) {
+            return Ok(false);
+        }
+        let path = self.root.join(format!("{}.lock", run.id));
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(FaultlineError::Store(format!(
+                    "expected a regular lock file at {}",
+                    path.display()
+                )));
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => {
+                locks.insert(run.id.clone(), RunLock(file));
+                Ok(true)
+            }
+            Err(TryLockError::WouldBlock) => {
+                let owner = fs::read_to_string(self.owner_path(run))
+                    .ok()
+                    .and_then(|content| content.lines().next()?.trim().parse::<u32>().ok())
+                    .map_or_else(
+                        || "another process".to_string(),
+                        |pid| format!("process {pid}"),
+                    );
+                Err(FaultlineError::Store(format!(
+                    "run locked by {owner} (lock file: {}); wait for that faultline run to finish or stop it, then retry. The lock is released when its process exits",
+                    path.display()
+                )))
+            }
+            Err(TryLockError::Error(err)) => Err(FaultlineError::Store(format!(
+                "cannot lock run (lock file: {}): {err}; the run store must be on a filesystem that supports file locks",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Release the lock if this store holds it. The owner record goes first,
+    /// so it can never be the next owner's.
+    fn release_lock(&self, run: &RunHandle, locks: &mut HeldRuns) {
+        if let Some(lock) = locks.remove(&run.id) {
+            if fs::symlink_metadata(&run.root).is_ok_and(|m| m.is_dir()) {
+                let _removed = fs::remove_file(self.owner_path(run));
+            }
+            drop(lock);
+        }
+    }
+
+    /// Keep the guard through the whole mutation. Otherwise a clone can
+    /// release the OS lock during a write or lose a read-modify-write update.
+    fn require_ownership(&self, run: &RunHandle) -> Result<MutexGuard<'_, HeldRuns>> {
+        let locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        require_directory(&self.root)?;
+        if !locks.contains_key(&run.id)
+            || run.root != self.run_root(&run.id)
+            || !fs::symlink_metadata(&run.root)?.is_dir()
+        {
+            return Err(FaultlineError::Store(format!(
+                "run {} is not held by this store at {}",
+                run.id,
+                run.root.display()
+            )));
+        }
+        Ok(locks)
     }
 
     fn run_root(&self, run_id: &str) -> PathBuf {
         self.root.join(run_id)
     }
 
-    fn lock_path(&self, run: &RunHandle) -> PathBuf {
+    /// PID and start time of the process that last locked the run. This is
+    /// information for error messages only; the operating system lock decides.
+    fn owner_path(&self, run: &RunHandle) -> PathBuf {
         run.root.join(".lock")
     }
 
@@ -129,11 +200,9 @@ impl FileRunStore {
         Ok(serde_json::from_str(&raw)?)
     }
 
-    /// Save full probe stdout/stderr to per-commit log files in `{run_dir}/logs/`.
+    /// Save captured probe stdout/stderr to per-commit log files in `{run_dir}/logs/`.
     ///
-    /// Called by the app layer when truncated output is detected (ends with
-    /// `"[truncated]"`). Full-log persistence is a store concern, not a
-    /// probe-exec concern.
+    /// These are bounded previews when the probe reached its capture limit.
     pub fn save_probe_logs(
         &self,
         run: &RunHandle,
@@ -141,14 +210,23 @@ impl FileRunStore {
         stdout: &str,
         stderr: &str,
     ) -> Result<()> {
+        let _held = self.require_ownership(run)?;
+        if commit_sha.is_empty()
+            || !commit_sha
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(FaultlineError::Store("invalid log file identifier".into()));
+        }
         let logs_dir = run.root.join("logs");
         fs::create_dir_all(&logs_dir)?;
+        require_directory(&logs_dir)?;
         atomic_write(
-            &logs_dir.join(format!("{}_stdout.log", commit_sha)),
+            &logs_dir.join(format!("{commit_sha}_stdout.log")),
             stdout.as_bytes(),
         )?;
         atomic_write(
-            &logs_dir.join(format!("{}_stderr.log", commit_sha)),
+            &logs_dir.join(format!("{commit_sha}_stderr.log")),
             stderr.as_bytes(),
         )?;
         Ok(())
@@ -159,28 +237,48 @@ impl RunStorePort for FileRunStore {
     fn prepare_run(&self, request: &AnalysisRequest) -> Result<RunHandle> {
         let run_id = request.fingerprint();
         let root = self.run_root(&run_id);
-        let resumed = root.exists();
-        fs::create_dir_all(&root)?;
-        let handle = RunHandle {
+        let mut handle = RunHandle {
             id: run_id,
             root,
-            resumed,
-            schema_version: "0.1.0".into(),
+            resumed: false,
+            schema_version: faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION.into(),
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
         };
-        acquire_lock(&self.lock_path(&handle))?;
-        atomic_write(
-            &self.request_path(&handle),
-            serde_json::to_string_pretty(request)?.as_bytes(),
-        )?;
-        let metadata = serde_json::json!({
-            "schema_version": &handle.schema_version,
-            "tool_version": &handle.tool_version,
-        });
-        atomic_write(
-            &handle.root.join("metadata.json"),
-            serde_json::to_string_pretty(&metadata)?.as_bytes(),
-        )?;
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        let acquired = self.acquire_lock(&handle, &mut locks)?;
+        let prepared = (|| -> Result<()> {
+            // Look at the run directory only once no other process can change it.
+            handle.resumed = handle.root.exists();
+            fs::create_dir_all(&handle.root)?;
+            require_directory(&handle.root)?;
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            atomic_write(
+                &self.owner_path(&handle),
+                format!("{}\n{timestamp}", std::process::id()).as_bytes(),
+            )?;
+            atomic_write(
+                &self.request_path(&handle),
+                serde_json::to_string_pretty(request)?.as_bytes(),
+            )?;
+            let metadata = serde_json::json!({
+                "schema_version": &handle.schema_version,
+                "tool_version": &handle.tool_version,
+            });
+            atomic_write(
+                &handle.root.join("metadata.json"),
+                serde_json::to_string_pretty(&metadata)?.as_bytes(),
+            )?;
+            Ok(())
+        })();
+        if let Err(error) = prepared {
+            if acquired {
+                self.release_lock(&handle, &mut locks);
+            }
+            return Err(error);
+        }
         Ok(handle)
     }
 
@@ -189,6 +287,7 @@ impl RunStorePort for FileRunStore {
     }
 
     fn save_observation(&self, run: &RunHandle, observation: &ProbeObservation) -> Result<()> {
+        let _held = self.require_ownership(run)?;
         let mut observations: Vec<ProbeObservation> = self.load_observations(run)?;
         if let Some(existing) = observations
             .iter_mut()
@@ -198,7 +297,7 @@ impl RunStorePort for FileRunStore {
         } else {
             observations.push(observation.clone());
         }
-        observations.sort_by(|a, b| a.sequence_index.cmp(&b.sequence_index));
+        observations.sort_by_key(|obs| obs.sequence_index);
         atomic_write(
             &self.observations_path(run),
             serde_json::to_string_pretty(&observations)?.as_bytes(),
@@ -207,11 +306,12 @@ impl RunStorePort for FileRunStore {
     }
 
     fn save_report(&self, run: &RunHandle, report: &AnalysisReport) -> Result<()> {
+        let mut locks = self.require_ownership(run)?;
         atomic_write(
             &self.report_path(run),
             serde_json::to_string_pretty(report)?.as_bytes(),
         )?;
-        release_lock(&self.lock_path(run));
+        self.release_lock(run, &mut locks);
         Ok(())
     }
 
@@ -235,6 +335,7 @@ impl RunStorePort for FileRunStore {
     }
 
     fn clear_observations(&self, run: &RunHandle) -> Result<()> {
+        let _held = self.require_ownership(run)?;
         let path = self.observations_path(run);
         if path.exists() {
             fs::remove_file(&path)?;
@@ -243,6 +344,7 @@ impl RunStorePort for FileRunStore {
     }
 
     fn delete_run(&self, run: &RunHandle) -> Result<()> {
+        let _held = self.require_ownership(run)?;
         if run.root.exists() {
             fs::remove_dir_all(&run.root)?;
         }
@@ -522,7 +624,81 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn new_keeps_stored_evidence_out_of_git() -> std::result::Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = TempDir::new()?;
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+        };
+        faultline_fixtures::ensure!(git(&["init", "--quiet"])?.status.success());
+
+        let root = tmp.path().join(".faultline").join("runs");
+        let store = FileRunStore::new(&root)?;
+        let handle = store.prepare_run(&sample_request())?;
+        store.save_observation(&handle, &sample_observation("abc", ObservationClass::Pass))?;
+
+        let status = git(&["status", "--porcelain", "--untracked-files=all"])?;
+        faultline_fixtures::ensure!(status.status.success());
+        faultline_fixtures::ensure_eq!(
+            String::from_utf8(status.stdout)?,
+            "",
+            "stored evidence must not show up as untracked files"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn new_keeps_existing_gitignore() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ignore = tmp.path().join(".gitignore");
+        fs::write(&ignore, "logs/\n")?;
+
+        FileRunStore::new(tmp.path())?;
+
+        faultline_fixtures::ensure_eq!(fs::read_to_string(&ignore)?, "logs/\n");
+        Ok(())
+    }
+
     // --- Lock file tests ---
+
+    const LOCK_CHILD_ROOT: &str = "FAULTLINE_STORE_TEST_LOCK_ROOT";
+
+    /// Call `prepare_run` on the store at `root` in a second process, which
+    /// then exits without saving a report. Returns whether it got the lock,
+    /// and its output.
+    fn prepare_run_in_child(root: &Path) -> Result<(bool, String)> {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "tests::lock_child_process", "--nocapture"])
+            .env(LOCK_CHILD_ROOT, root)
+            .output()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if output.status.success() && !text.contains("1 passed") {
+            return Err(FaultlineError::Store(format!(
+                "lock_child_process did not run: {text}"
+            )));
+        }
+        Ok((output.status.success(), text))
+    }
+
+    /// Body of the second process; does nothing in a normal test run.
+    #[test]
+    fn lock_child_process() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        if let Some(root) = std::env::var_os(LOCK_CHILD_ROOT) {
+            let store = FileRunStore::new(root)?;
+            store.prepare_run(&sample_request())?;
+            // Leave as a killed process would, without running destructors.
+            let _until_process_exit = std::mem::ManuallyDrop::new(store);
+        }
+        Ok(())
+    }
 
     #[test]
     fn prepare_run_creates_lock_file() -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -542,14 +718,20 @@ mod tests {
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 2, "lock file should contain PID and timestamp");
 
-        let pid: u32 = lines[0].parse()?;
+        let pid: u32 = lines
+            .first()
+            .ok_or("lock file must contain a PID")?
+            .parse()?;
         assert_eq!(
             pid,
             std::process::id(),
             "lock PID should match current process"
         );
 
-        let _timestamp: u64 = lines[1].parse()?;
+        let _timestamp: u64 = lines
+            .get(1)
+            .ok_or("lock file must contain a timestamp")?
+            .parse()?;
         Ok(())
     }
 
@@ -570,54 +752,70 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn prepare_run_rejects_lock_held_by_another_live_process()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let store = FileRunStore::new(tmp.path().join("runs"))?;
-        let request = sample_request();
+        let root = tmp.path().join("runs");
+        let store = FileRunStore::new(&root)?;
+        let handle = store.prepare_run(&sample_request())?;
 
-        // Create the run directory and write a lock file with PID 1 (init/launchd — always alive on Unix)
-        let run_id = request.fingerprint();
-        let run_dir = tmp.path().join("runs").join(&run_id);
-        fs::create_dir_all(&run_dir)?;
-        let lock_path = run_dir.join(".lock");
-        fs::write(&lock_path, "1\n1700000000")?;
+        let (locked, output) = prepare_run_in_child(&root)?;
+        faultline_fixtures::ensure!(!locked, "a second process must not get the lock");
+        faultline_fixtures::ensure!(
+            output.contains(&format!("run locked by process {}", std::process::id()))
+                && output.contains(&format!("{}.lock", handle.id))
+                && output.contains("then retry"),
+            "error should name the owner, the lock file and a remedy, got: {output}"
+        );
 
-        let result = store.prepare_run(&request);
-        assert!(
-            result.is_err(),
-            "should fail when lock is held by another live process"
-        );
-        let err_msg = format!(
-            "{}",
-            result.err().ok_or("expected a live-process lock error")?
-        );
-        assert!(
-            err_msg.contains("run locked by process 1"),
-            "error should mention the locking PID, got: {}",
-            err_msg
-        );
+        store.save_report(&handle, &sample_report())?;
+        let (locked, output) = prepare_run_in_child(&root)?;
+        faultline_fixtures::ensure!(locked, "the lock must be free after save_report: {output}");
         Ok(())
     }
 
     #[test]
-    #[cfg(not(unix))]
-    fn prepare_run_treats_foreign_pid_lock_as_stale_on_non_unix()
+    fn delete_run_keeps_the_run_locked() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().join("runs");
+        let store = FileRunStore::new(&root)?;
+        let handle = store.prepare_run(&sample_request())?;
+
+        // --fresh deletes the run and then prepares it again.
+        store.delete_run(&handle)?;
+        faultline_fixtures::ensure!(!handle.root.exists());
+        let (locked, _) = prepare_run_in_child(&root)?;
+        faultline_fixtures::ensure!(!locked, "no other process may enter between the two steps");
+
+        faultline_fixtures::ensure!(!store.prepare_run(&sample_request())?.resumed);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_run_recovers_lock_of_process_that_exited_without_a_report()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
-        // On non-Unix platforms, PID liveness checks always return false,
-        // so any foreign-PID lock is treated as stale and cleaned up.
+        let tmp = TempDir::new()?;
+        let root = tmp.path().join("runs");
+        let (locked, output) = prepare_run_in_child(&root)?;
+        faultline_fixtures::ensure!(locked, "the child should lock the unused run: {output}");
+
+        let handle = FileRunStore::new(&root)?.prepare_run(&sample_request())?;
+        faultline_fixtures::ensure!(handle.resumed);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_run_ignores_leftover_owner_record_with_reused_pid()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
         let store = FileRunStore::new(tmp.path().join("runs"))?;
         let request = sample_request();
 
-        let run_id = request.fingerprint();
-        let run_dir = tmp.path().join("runs").join(&run_id);
+        // A run that died left its PID behind, and PID 1 is alive on Unix.
+        let run_dir = tmp.path().join("runs").join(request.fingerprint());
         fs::create_dir_all(&run_dir)?;
-        let lock_path = run_dir.join(".lock");
-        fs::write(&lock_path, "1\n1700000000")?;
+        fs::write(run_dir.join(".lock"), "1\n1700000000")?;
 
-        // Should succeed — on non-Unix, all foreign locks are treated as stale
         let handle = store.prepare_run(&request)?;
         let content = fs::read_to_string(handle.root.join(".lock"))?;
         let pid: u32 = content
@@ -677,6 +875,111 @@ mod tests {
             !handle.root.join(".lock").exists(),
             "lock should be released after save_report"
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_store_cannot_write_or_remove_another_run() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new()?;
+        let root = tmp.path().join("runs");
+        let sibling = tmp.path().join("elsewhere");
+        fs::create_dir(&sibling)?;
+        symlink(&sibling, &root)?;
+        if FileRunStore::new(&root).is_ok() || sibling.join(".gitignore").exists() {
+            return Err(FaultlineError::Store(
+                "followed a redirected store root".into(),
+            ));
+        }
+        fs::remove_file(&root)?;
+        let store = FileRunStore::new(&root)?;
+        let request = sample_request();
+        let handle = store.prepare_run(&request)?;
+        let other = sibling.join(&handle.id);
+        fs::create_dir(&other)?;
+        fs::write(other.join("sentinel"), b"kept")?;
+        fs::rename(&root, tmp.path().join("original"))?;
+        symlink(&sibling, &root)?;
+        if store.delete_run(&handle).is_ok() || fs::read(other.join("sentinel"))? != b"kept" {
+            return Err(FaultlineError::Store(
+                "removed a run under a redirected root".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cloned_writers_preserve_every_observation() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let store = FileRunStore::new(tmp.path().join("runs"))?;
+        let handle = store.prepare_run(&sample_request())?;
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| -> Result<()> {
+            let mut threads = Vec::new();
+            for index in 0..8 {
+                let clone = store.clone();
+                let run = &handle;
+                let barrier = &barrier;
+                threads.push(scope.spawn(move || {
+                    let obs = sample_observation(&index.to_string(), ObservationClass::Pass);
+                    barrier.wait();
+                    clone.save_observation(run, &obs)
+                }));
+            }
+            for thread in threads {
+                thread.join().map_err(|_payload| {
+                    FaultlineError::Store("observation writer failed".into())
+                })??;
+            }
+            Ok(())
+        })?;
+        if store.load_observations(&handle)?.len() != 8 {
+            return Err(FaultlineError::Store(
+                "lost a concurrent observation".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_handles_and_foreign_paths_cannot_delete_a_run() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().join("runs");
+        let store = FileRunStore::new(&root)?;
+        let handle = store.prepare_run(&sample_request())?;
+        let mut foreign = handle.clone();
+        foreign.root = tmp.path().join("sibling");
+        fs::create_dir(&foreign.root)?;
+        fs::write(foreign.root.join("sentinel"), b"kept")?;
+        if store.delete_run(&foreign).is_ok() || fs::read(foreign.root.join("sentinel"))? != b"kept"
+        {
+            return Err(FaultlineError::Store("foreign directory deleted".into()));
+        }
+        store.save_report(&handle, &sample_report())?;
+        let next = FileRunStore::new(&root)?;
+        let current = next.prepare_run(&sample_request())?;
+        if store.delete_run(&handle).is_ok() || !current.root.is_dir() {
+            return Err(FaultlineError::Store(
+                "a stale handle removed another owner's run".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn atomic_write_preserves_preexisting_temporary_sibling() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let target = tmp.path().join("report.json");
+        let sibling = target.with_extension("tmp");
+        fs::write(&sibling, b"unrelated")?;
+        atomic_write(&target, b"first")?;
+        atomic_write(&target, b"second")?;
+        if fs::read(sibling)? != b"unrelated" || fs::read(target)? != b"second" {
+            return Err(FaultlineError::Store(
+                "atomic replacement changed another file".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -1304,6 +1607,7 @@ mod tests {
 
             let handle = store.prepare_run(&request)?;
 
+            prop_assert_eq!(handle.schema_version.as_str(), faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION);
             // Read metadata.json from the run directory
             let metadata_path = handle.root.join("metadata.json");
             prop_assert!(metadata_path.exists(), "metadata.json must exist after prepare_run");
@@ -1312,13 +1616,13 @@ mod tests {
             let metadata: serde_json::Value = serde_json::from_str(&raw)?;
 
             prop_assert_eq!(
-                metadata["schema_version"].as_str(),
-                Some("0.1.0"),
-                "schema_version in metadata.json must be 0.1.0"
+                metadata.get("schema_version").and_then(serde_json::Value::as_str),
+                Some(faultline_types::ANALYSIS_REPORT_SCHEMA_VERSION),
+                "metadata must use the report schema version"
             );
 
             prop_assert_eq!(
-                metadata["tool_version"].as_str(),
+                metadata.get("tool_version").and_then(serde_json::Value::as_str),
                 Some(env!("CARGO_PKG_VERSION")),
                 "tool_version in metadata.json must match workspace version"
             );

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use faultline_types::{
     AnalysisReport, AnalysisRequest, CheckedOutRevision, CommitId, FaultlineError, HistoryMode,
@@ -21,6 +22,13 @@ pub trait HistoryPort {
 
     /// Derive owner from git-blame frequency (most-frequent committer in last 90 days).
     fn blame_frequency(&self, paths: &[String]) -> Result<HashMap<String, Option<String>>>;
+
+    /// Absolute top level of the repository whose revisions are probed, when
+    /// the adapter has resolved one. The caller's `repo_root` may be relative
+    /// or name a subdirectory, while probes run at the repository top level.
+    fn resolved_repo_root(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub trait CheckoutPort {

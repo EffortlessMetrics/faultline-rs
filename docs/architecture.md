@@ -49,9 +49,9 @@ See [queue recovery](sdlc/merge-queue-recovery.md).
 
 | Crate | Responsibility |
 |-------|---------------|
-| `faultline-git` | Implements `HistoryPort` (including CODEOWNERS parsing and blame-frequency owner hints), `CheckoutPort` and `QueueIntegrationPort` by shelling out to the system `git` binary. Manages disposable linked worktrees under `.faultline/scratch/`. |
+| `faultline-git` | Implements `HistoryPort` (including CODEOWNERS parsing and blame-frequency owner hints), `CheckoutPort` and `QueueIntegrationPort` by shelling out to the system `git` binary. Holds a separate filesystem lease for each disposable linked worktree under `.faultline/scratch/`. Startup reclaims only expired, unlocked worktrees with matching ownership records. Failed Git removal leaves the checkout for repair. |
 | `faultline-probe-exec` | Implements `ProbePort`. Spawns the operator's predicate command, captures stdout/stderr, enforces timeouts, classifies exit codes. |
-| `faultline-store` | Implements `RunStorePort`. Filesystem-backed persistence under `.faultline/runs/{fingerprint}/` with `request.json`, `observations.json`, and `report.json`. |
+| `faultline-store` | Implements `RunStorePort`. Filesystem-backed persistence under `.faultline/runs/{fingerprint}/` with `request.json`, `observations.json`, and `report.json`. An exclusive local lock on `{fingerprint}.lock` beside the directory survives `--fresh`. The PID inside the directory is diagnostic only. Avoid concurrent use with older PID-only writers. |
 | `faultline-render` | Writes `analysis.json` (canonical JSON artifact), `index.html` (self-contained HTML report with ranked suspect surface), and Markdown dossier from an `AnalysisReport`. |
 | `faultline-sarif` | SARIF v2.1.0 export adapter. Converts an `AnalysisReport` into SARIF JSON for integration with code scanning tools. |
 | `faultline-junit` | JUnit XML export adapter. Converts an `AnalysisReport` into JUnit XML for CI system integration. |
