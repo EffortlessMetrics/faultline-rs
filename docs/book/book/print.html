@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "searchindex-36650812.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-9ba5fd36.js"></script>
+        <script src="toc-aa650822.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -182,20 +182,23 @@ find the smallest window the results support, then inspect those commits.</p>
 <p>Choose a command you can run repeatedly at older commits. Confirm that it passes
 at your good commit and fails at your bad commit. If <code>cargo test</code> captures the
 problem, use that same command throughout the investigation.</p>
-<p>You need Git and Rust 1.93 or newer. Install the initial release:</p>
-<pre><code class="language-bash">cargo install faultline-rs --version 0.0.1 --locked
+<p>Run only trusted commands and history. A temporary worktree protects your
+checkout but still allows the command to use your files, network and credentials.</p>
+<p>You need Git and Rust 1.93 or newer. For the exact 0.1.0 release, run</p>
+<pre><code class="language-bash">cargo install faultline-rs --version =0.1.0 --locked
+faultline-rs --version
 </code></pre>
-<p>If the release is not yet available, <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
-The executable is named <code>faultline-rs</code>.</p>
+<p>If that version is unavailable, check <a href="https://github.com/EffortlessMetrics/faultline-rs/issues/122">release status</a> or <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
+Check that the executable reports <code>faultline-rs 0.1.0</code>.</p>
 <h2 id="run-the-investigation"><a class="header" href="#run-the-investigation">Run the investigation</a></h2>
 <p>From your project’s directory, replace <code>GOOD_COMMIT</code> with a commit where the
-check passes. Use <code>HEAD</code> as the bad commit only if the check fails there:</p>
+check passes. Use <code>HEAD</code> as the bad commit only if the check fails there.</p>
 <pre><code class="language-bash">faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
 </code></pre>
 <p>For a different check, replace <code>cargo test</code> with your command. Choose the shell
 with <code>--shell</code> when needed. To run a program directly, use <code>--program</code> and supply
 each argument with <code>--arg</code>.
-The <a href="#predicate-contract">command contract</a> explains passing,
+The <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/predicate-contract.md">command contract</a> explains passing,
 failing, skipped and timed-out checks.</p>
 <h2 id="read-the-evidence"><a class="header" href="#read-the-evidence">Read the evidence</a></h2>
 <p>Open <code>faultline-report/index.html</code> in your browser. It shows the checked commits,
@@ -207,7 +210,7 @@ Keep <code>faultline-report/analysis.json</code> when you need to share or autom
 <tr><th>Result</th><th>What to do next</th></tr>
 </thead>
 <tbody>
-<tr><td>FirstBad</td><td>Compare the last passing and first failing commits and investigate the relevant changes.</td></tr>
+<tr><td>FirstBad</td><td>Compare the adjacent passing and failing commits. Check <code>basis</code> for unexamined history.</td></tr>
 <tr><td>SuspectWindow</td><td>Inspect the reported range and the reasons that kept it from narrowing further.</td></tr>
 <tr><td>Inconclusive</td><td>Read the reasons, correct the command or boundaries, and run again.</td></tr>
 </tbody>
@@ -219,15 +222,18 @@ a range rather than one commit.</p>
 <h2 id="improve-or-share-the-run"><a class="header" href="#improve-or-share-the-run">Improve or share the run</a></h2>
 <ul>
 <li>Use <code>--retries</code> for a command that sometimes changes its result.</li>
-<li>Repeated investigations can reuse previous results. Fresh rechecks are not
-currently available through the command; see the
-<a href="#run-mode-flags">rerun limitation</a>.</li>
+<li>Repeat the command to reuse cached observations. Add <code>--force</code> to invalidate
+them and retest, or <code>--fresh</code> to delete this run and start over.
+See <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/cli-flags.md#run-mode-flags">run modes</a>.</li>
+<li>If a later change may have repaired an earlier failure, use
+<code>--monotonicity exhaustive</code> and check whether the budget covered the sequence.</li>
+<li>For a failed merge group, try the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository">two-entry queue example</a>.</li>
 <li>Use <code>--output-dir</code> to keep separate investigations in different folders.</li>
 <li>Review reports before sharing them, even though common secret patterns and
 environment values are scrubbed by default.</li>
 </ul>
-<p>See <a href="#cli-flags">CLI options</a> for the full command reference.
-For automated consumers, use the <a href="#artifact-schema">report reference</a>.</p>
+<p>See <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/cli-flags.md">CLI options</a> for the full command reference.
+For automated consumers, use the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/book/src/reference/artifact-schema.md">report reference</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="adding-a-new-property-test"><a class="header" href="#adding-a-new-property-test">Adding a New Property Test</a></h1>
 <p>This guide walks through creating a property-based test using <code>proptest</code>, wiring it to a requirement, and updating the Scenario Atlas.</p>
@@ -504,60 +510,34 @@ faultline-rs --repo . --good v1.0 --bad main \
 <li>Use run comparison in CI to detect when a code change affects regression investigation results.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="how-to-use-the-reproduce-subcommand"><a class="header" href="#how-to-use-the-reproduce-subcommand">How to Use the Reproduce Subcommand</a></h1>
-<p>This guide explains how to use <code>faultline-rs reproduce</code> to re-run a specific probe from a completed faultline run.</p>
-<h2 id="when-to-use-reproduce"><a class="header" href="#when-to-use-reproduce">When to use reproduce</a></h2>
-<p>Use the reproduce subcommand when:</p>
-<ul>
-<li>You want to manually verify a result at a specific commit</li>
-<li>You need to debug why a predicate passed or failed at a boundary commit</li>
-<li>You want to share exact reproduction steps with a colleague</li>
-</ul>
-<h2 id="step-1-run-faultline-and-note-the-output-directory"><a class="header" href="#step-1-run-faultline-and-note-the-output-directory">Step 1: Run faultline and note the output directory</a></h2>
-<pre><code class="language-bash">faultline-rs --repo . --good v1.0 --bad main \
-  --cmd "cargo test" --output-dir regression-report
+<h1 id="inspect-a-recorded-probe"><a class="header" href="#inspect-a-recorded-probe">Inspect a recorded probe</a></h1>
+<p>A completed history search can include reproduction capsules in its report.
+The <code>reproduce</code> command prints details or a script for a recorded commit.
+It does not check out a revision or run the command.</p>
+<h2 id="inspect-the-boundary"><a class="header" href="#inspect-the-boundary">Inspect the boundary</a></h2>
+<p>Use the output directory from your investigation. For example, if <code>cargo test</code>
+passes at <code>v1.0</code> and fails at <code>main</code>, run</p>
+<pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test" --output-dir regression-report
+faultline-rs reproduce --run-dir regression-report
 </code></pre>
-<h2 id="step-2-reproduce-the-boundary-commits"><a class="header" href="#step-2-reproduce-the-boundary-commits">Step 2: Reproduce the boundary commits</a></h2>
-<p>By default, <code>reproduce</code> targets the boundary commits (the last-good and first-bad):</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report
+<p>The summary includes the commit, timeout, working directory and predicate.
+Without <code>--commit</code> the CLI selects the recorded boundaries when available.
+For an inconclusive result with no boundary it prints all available capsules.</p>
+<h2 id="select-a-single-recorded-commit"><a class="header" href="#select-a-single-recorded-commit">Select a single recorded commit</a></h2>
+<p>Copy the full commit ID from the report or summary into <code>COMMIT</code>. An
+abbreviated hash or branch name will not match the stored ID.</p>
+<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit "$COMMIT"
+faultline-rs reproduce --run-dir regression-report --commit "$COMMIT" --shell &gt; repro.sh
 </code></pre>
-<p>This checks out the boundary commit, sets the environment, and runs the predicate.</p>
-<h2 id="step-3-reproduce-a-specific-commit"><a class="header" href="#step-3-reproduce-a-specific-commit">Step 3: Reproduce a specific commit</a></h2>
-<p>To reproduce the probe for a specific commit:</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234
-</code></pre>
-<h2 id="step-4-generate-a-shell-script-instead"><a class="header" href="#step-4-generate-a-shell-script-instead">Step 4: Generate a shell script instead</a></h2>
-<p>Use <code>--shell</code> to emit a POSIX shell script to stdout instead of executing the probe:</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell
-</code></pre>
-<p>The script includes:</p>
-<ul>
-<li><code>cd</code> to the working directory</li>
-<li><code>git checkout</code> of the target commit</li>
-<li>Environment variable exports</li>
-<li>The predicate command with timeout</li>
-</ul>
-<p>You can save this script, share it, or modify it for debugging:</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell &gt; repro.sh
-chmod +x repro.sh
-./repro.sh
-</code></pre>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<p>Each faultline run generates a <code>ReproductionCapsule</code> for every probed commit. The capsule captures:</p>
-<ul>
-<li>The exact commit SHA</li>
-<li>The predicate command (program or shell command)</li>
-<li>Environment variables</li>
-<li>Working directory</li>
-<li>Timeout in seconds</li>
-</ul>
-<p>The <code>reproduce</code> subcommand reads the report from the run directory, finds the capsule for the requested commit, and either executes it or emits it as a script.</p>
-<h2 id="notes-1"><a class="header" href="#notes-1">Notes</a></h2>
-<ul>
-<li>If no <code>--commit</code> is specified, faultline reproduces the boundary commits by default.</li>
-<li>Shell-special characters in predicate arguments and environment values are escaped in the generated script.</li>
-<li>The run directory must contain a valid <code>analysis.json</code> report.</li>
-</ul>
+<p>Inspect the generated script before using it. It can change the checked-out
+revision and execute project code. Check its paths, shell assumptions and
+environment on a disposable checkout. A temporary worktree may already have
+been removed. Restore needed redacted values privately. Inspect the summary
+and script for sensitive text before sharing either one.</p>
+<p>The loader accepts <code>report.json</code> and <code>analysis.json</code>, preferring the local
+full-fidelity report if both are present. An absent capsule produces an error.
+See <a href="#artifact-schema">artifact contracts</a> and
+<a href="#run-mode-flags">run modes</a> for rerunning checks.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="how-localization-works"><a class="header" href="#how-localization-works">How Localization Works</a></h1>
 <p>This page explains the core algorithm that faultline uses to narrow a regression window: binary narrowing with honest outcome classification and confidence scoring.</p>
@@ -592,6 +572,20 @@ chmod +x repro.sh
 <li>No skipped, indeterminate, or unobserved commits exist between them</li>
 </ul>
 <p>This means the upper commit is the exact first-bad commit. Confidence is <strong>high</strong> (score 90).</p>
+<h4 id="what-a-firstbad-claim-rests-on"><a class="header" href="#what-a-firstbad-claim-rests-on">What a <code>FirstBad</code> claim rests on</a></h4>
+<p>Binary narrowing stops as soon as the tightest observed pass/fail pair is adjacent, so on its own it cannot see a failure that a later commit repairs or an earlier failure masked by a passing revision. <code>FirstBad</code> therefore carries an explicit <code>basis</code> that states what was observed and what remains unexamined:</p>
+<ul>
+<li><code>observed_adjacent { unexamined: N }</code> — the reported last-good/first-bad pair was directly observed; <code>N</code> revisions in the sequence were never probed, so no claim is made outside the observed interval. This is the cheap default.</li>
+<li><code>sampled_no_contradiction { probed: P, unexamined: N }</code> — bounded verification spent <code>P</code> probes without finding a contradiction. <code>N</code> revisions remain unexamined; failing to find a repair does <strong>not</strong> prove its absence. Finding a contradiction instead yields <code>SuspectWindow</code> / <code>Inconclusive</code> with <code>NonMonotonicEvidence</code> and low confidence.</li>
+<li><code>exhaustive</code> — every revision in the supplied sequence was observed and no non-monotonic contradiction was found. This establishes the pass/fail/skip pattern for this predicate over these linear states, not arbitrary interactions between changes.</li>
+</ul>
+<p>Verification modes are explicit and opt-in:</p>
+<ul>
+<li><code>--monotonicity off</code> (default) is the cheap path.</li>
+<li><code>--monotonicity sample</code> (or <code>--verify-monotonicity</code>) spends up to 8 extra probes in the unobserved tail; <code>sample:N</code> sets an explicit budget.</li>
+<li><code>--monotonicity exhaustive</code> observes every unobserved revision until none remain or <code>max_probes</code> is reached. If the budget cuts the scan short, the basis remains <code>sampled_no_contradiction</code> with the unexamined count; it is never reported as exhaustive.</li>
+</ul>
+<p>Confidence describes the evidence for the reported pair, not the absence of other faults. More expensive investigation should be driven by evidence, requested guarantees, or explicit policy budgets.</p>
 <h3 id="suspectwindow"><a class="header" href="#suspectwindow">SuspectWindow</a></h3>
 <p>The algorithm found a pass/fail boundary, but there is ambiguity within the window. Reasons include:</p>
 <ul>
@@ -796,7 +790,7 @@ chmod +x repro.sh
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="cli-flags"><a class="header" href="#cli-flags">CLI Flags</a></h1>
 <p>Reference for all <code>faultline-rs</code> command-line flags.</p>
-<h2 id="required-flags"><a class="header" href="#required-flags">Required flags</a></h2>
+<h2 id="required-flags-for-history-searches"><a class="header" href="#required-flags-for-history-searches">Required flags for history searches</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -810,7 +804,7 @@ chmod +x repro.sh
 </div>
 <p>One of <code>--cmd</code> or <code>--program</code> is also required (see Predicate flags below).</p>
 <h2 id="predicate-flags"><a class="header" href="#predicate-flags">Predicate flags</a></h2>
-<p>Exactly one of these must be provided:</p>
+<p>Choose exactly one predicate form.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -833,7 +827,7 @@ chmod +x repro.sh
 <tr><td><code>--kind &lt;KIND&gt;</code></td><td>string</td><td><code>custom</code></td><td>Probe kind label: <code>build</code>, <code>test</code>, <code>lint</code>, <code>perf-threshold</code>, <code>custom</code></td></tr>
 <tr><td><code>--shell &lt;SHELL&gt;</code></td><td>string</td><td>system default</td><td>Shell for <code>--cmd</code> predicates: <code>sh</code>, <code>cmd</code>, <code>powershell</code></td></tr>
 <tr><td><code>--env &lt;KEY=VALUE&gt;</code></td><td>string (repeatable)</td><td>—</td><td>Environment variables injected into the predicate process</td></tr>
-<tr><td><code>--timeout-seconds &lt;N&gt;</code></td><td>integer</td><td><code>300</code></td><td>Maximum seconds per predicate invocation before timeout (indeterminate)</td></tr>
+<tr><td><code>--timeout-seconds &lt;N&gt;</code></td><td>integer</td><td><code>300</code></td><td>Deadline per invocation (1–86,400 seconds). Cleanup can add time after a timeout.</td></tr>
 </tbody>
 </table>
 </div>
@@ -856,10 +850,19 @@ chmod +x repro.sh
 <tr><th>Flag</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--max-probes &lt;N&gt;</code></td><td>integer</td><td><code>64</code></td><td>Maximum number of predicate invocations before stopping</td></tr>
+<tr><td><code>--max-probes &lt;N&gt;</code></td><td>integer</td><td><code>64</code></td><td>Positive search budget. Endpoint checks and retries can add launches beyond this number.</td></tr>
+<tr><td><code>--monotonicity &lt;MODE&gt;</code></td><td><code>off</code>, <code>sample</code>, <code>sample:&lt;N&gt;</code>, <code>exhaustive</code></td><td><code>off</code></td><td>Check for a later repair. <code>sample</code> requests up to 8 extra observations. <code>exhaustive</code> checks unobserved revisions until a contradiction or the budget stops it. Inspect <code>basis</code> to see coverage.</td></tr>
+<tr><td><code>--verify-monotonicity</code></td><td>bool</td><td><code>false</code></td><td>Alias for <code>--monotonicity sample</code>. Conflicts with an explicit <code>--monotonicity</code></td></tr>
+<tr><td><code>--retries &lt;N&gt;</code></td><td>integer</td><td><code>0</code></td><td>Additional attempts per probe, up to 10</td></tr>
+<tr><td><code>--stability-threshold &lt;P&gt;</code></td><td>number</td><td><code>1</code></td><td>Fraction from 0 through 1 that the most frequent result must reach for a stable flake signal</td></tr>
 </tbody>
 </table>
 </div>
+<p>Use <code>--max-probes</code> for a history search budget. The program checks both
+endpoints before its narrowing loop. Cached observations, retries and
+monotonicity checks affect how many times the command actually runs.
+For queues use the manifest policy, including <code>max_total_probes</code> for a
+limit on new launches across the investigation.</p>
 <h2 id="output-flags"><a class="header" href="#output-flags">Output flags</a></h2>
 <div class="table-wrapper">
 <table>
@@ -868,14 +871,18 @@ chmod +x repro.sh
 </thead>
 <tbody>
 <tr><td><code>--output-dir &lt;PATH&gt;</code></td><td>path</td><td><code>faultline-report</code></td><td>Directory for output artifacts (<code>analysis.json</code>, <code>index.html</code>)</td></tr>
-<tr><td><code>--no-render</code></td><td>bool</td><td><code>false</code></td><td>Skip HTML report generation; only produce <code>analysis.json</code></td></tr>
+<tr><td><code>--no-render</code></td><td>bool</td><td><code>false</code></td><td>Write <code>analysis.json</code> without rendering HTML or Markdown</td></tr>
+<tr><td><code>--markdown</code></td><td>bool</td><td><code>false</code></td><td>Also render <code>dossier.md</code></td></tr>
+<tr><td><code>--unsafe-include-env</code></td><td>bool</td><td><code>false</code></td><td>Allow raw environment values in shareable output</td></tr>
+<tr><td><code>--unsafe-include-output</code></td><td>bool</td><td><code>false</code></td><td>Disable common secret scrubbing in output</td></tr>
 </tbody>
 </table>
 </div>
+<p>Inspect artifacts before sharing. The unsafe flags can disclose credentials.
+Local <code>.faultline/runs/</code> records keep full data. Protect those files even
+with default output settings.</p>
 <h2 id="run-mode-flags"><a class="header" href="#run-mode-flags">Run mode flags</a></h2>
-<p>These flags are mutually exclusive. The current CLI uses cached observations
-for all three modes. <code>--force</code> and <code>--fresh</code> are accepted and validated, but do
-not currently request fresh checks:</p>
+<p>Choose at most one history search mode.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -883,12 +890,50 @@ not currently request fresh checks:</p>
 </thead>
 <tbody>
 <tr><td><code>--resume</code></td><td>bool</td><td><code>false</code></td><td>Explicitly resume from cached observations (default behavior)</td></tr>
-<tr><td><code>--force</code></td><td>bool</td><td><code>false</code></td><td>Currently does not clear cached observations or force re-probing</td></tr>
-<tr><td><code>--fresh</code></td><td>bool</td><td><code>false</code></td><td>Currently does not delete the run directory or start a fresh run</td></tr>
+<tr><td><code>--force</code></td><td>bool</td><td><code>false</code></td><td>Invalidate cached observations and re-probe the sequence</td></tr>
+<tr><td><code>--fresh</code></td><td>bool</td><td><code>false</code></td><td>Delete the run directory and start a fresh run</td></tr>
 </tbody>
 </table>
 </div>
-<p>If none of these are specified, faultline resumes from cached observations by default.</p>
+<p>A warm search reuses observations by default. <code>--output-dir</code> controls where
+reports go. Changing it alone does not force a new probe.</p>
+<h2 id="completed-runs"><a class="header" href="#completed-runs">Completed runs</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>inspect-run --run-dir &lt;DIR&gt; [--json]</code></td><td>Explain the files in a run</td></tr>
+<tr><td><code>reproduce --run-dir &lt;DIR&gt; [--commit &lt;SHA&gt;] [--shell]</code></td><td>Show a reproduction capsule or print its script</td></tr>
+<tr><td><code>diff-runs --left &lt;FILE&gt; --right &lt;FILE&gt; [--json]</code></td><td>Compare two analysis reports</td></tr>
+<tr><td><code>export-markdown --run-dir &lt;DIR&gt;</code></td><td>Print a Markdown dossier</td></tr>
+<tr><td><code>bundle --source &lt;PATH&gt; --output &lt;PATH&gt; [--format &lt;FORMAT&gt;]</code></td><td>Use <code>dir</code> or <code>tar-gz</code>. Add <code>--include-sarif</code> or <code>--include-junit</code> as needed</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="queue-subcommands"><a class="header" href="#queue-subcommands">Queue subcommands</a></h2>
+<p><code>faultline-rs queue</code> exposes the merge-queue diagnosis and recovery-plan
+contract without requiring Rust code:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>queue diagnose --manifest &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Diagnose a versioned queue manifest, propose a recovery plan, and verify a reconstructed queue when proposed; writes a <code>RecoveryReport</code> JSON.</td></tr>
+<tr><td><code>queue verify --manifest &lt;PATH&gt; --plan &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Re-check evidence freshness and verify a previously proposed plan; accepts a <code>RecoveryPlan</code> or a <code>RecoveryReport</code> containing one; writes a <code>RecoveryVerificationArtifact</code> JSON.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Use an absolute <code>--repo &lt;PATH&gt;</code> before <code>queue</code> to override <code>repo_root</code>.
+The default <code>.</code> leaves the manifest path in effect. Redaction
+opt-outs also go before <code>queue</code>. Configure checks, retries, timeouts and
+budgets in the manifest. Both commands can execute its code. Choose trusted
+inputs and an isolated environment.</p>
+<p>See the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository">runnable queue example</a>
+and <a href="#exit-codes">exit codes</a>. Verification never merges a PR or changes
+a queue.</p>
 <h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
 <p>Basic usage with a shell command:</p>
 <pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test"
@@ -907,14 +952,14 @@ not currently request fresh checks:</p>
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="artifact-schema"><a class="header" href="#artifact-schema">Artifact Schema</a></h1>
-<p>Faultline produces a structured JSON report (<code>analysis.json</code>) for every run. The report conforms to a versioned JSON Schema.</p>
+<p>Faultline produces a structured JSON report (<code>analysis.json</code>) for a completed history search. The report conforms to a versioned JSON Schema.</p>
 <h2 id="schema-location"><a class="header" href="#schema-location">Schema location</a></h2>
-<p>The canonical schema is at <a href="../../../schemas/analysis-report.schema.json"><code>schemas/analysis-report.schema.json</code></a> in the repository root.</p>
+<p>The canonical schema is at <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/analysis-report.schema.json"><code>schemas/analysis-report.schema.json</code></a> in the repository root.</p>
 <p>The schema is auto-generated from the Rust types using <code>schemars</code>. To regenerate after type changes:</p>
 <pre><code class="language-bash">cargo xtask generate-schema
 </code></pre>
 <h2 id="schema-version"><a class="header" href="#schema-version">Schema version</a></h2>
-<p>The <code>schema_version</code> field in <code>AnalysisReport</code> tracks the contract version. The current version is <code>0.1.0</code>. Breaking changes to the report structure require a version bump.</p>
+<p>The <code>schema_version</code> field in <code>AnalysisReport</code> tracks the contract version. The current version is <code>0.4.0</code>. Breaking changes to the report structure require a version bump.</p>
 <h2 id="top-level-structure"><a class="header" href="#top-level-structure">Top-level structure</a></h2>
 <p>The <code>AnalysisReport</code> object contains:</p>
 <div class="table-wrapper">
@@ -924,14 +969,17 @@ not currently request fresh checks:</p>
 </thead>
 <tbody>
 <tr><td><code>run_id</code></td><td>string</td><td>Unique identifier for this analysis run</td></tr>
-<tr><td><code>schema_version</code></td><td>string</td><td>Schema contract version (default <code>"0.1.0"</code>)</td></tr>
+<tr><td><code>schema_version</code></td><td>string</td><td>Schema contract version (default <code>"0.4.0"</code>)</td></tr>
 <tr><td><code>created_at_epoch_seconds</code></td><td>integer</td><td>Unix timestamp of report creation</td></tr>
-<tr><td><code>request</code></td><td><code>AnalysisRequest</code></td><td>The original analysis parameters</td></tr>
+<tr><td><code>request</code></td><td><code>AnalysisRequest</code></td><td>Analysis parameters with the selected redaction policy applied</td></tr>
 <tr><td><code>sequence</code></td><td><code>RevisionSequence</code></td><td>The commit sequence that was searched</td></tr>
 <tr><td><code>observations</code></td><td>array of <code>ProbeObservation</code></td><td>All probe results, ordered by <code>sequence_index</code></td></tr>
 <tr><td><code>outcome</code></td><td><code>LocalizationOutcome</code></td><td>The localization result (FirstBad, SuspectWindow, or Inconclusive)</td></tr>
 <tr><td><code>changed_paths</code></td><td>array of <code>PathChange</code></td><td>Files changed in the regression window</td></tr>
 <tr><td><code>surface</code></td><td><code>SurfaceSummary</code></td><td>Coarse subsystem bucketing of changed paths</td></tr>
+<tr><td><code>suspect_surface</code></td><td>array</td><td>Ranked paths and investigation hints</td></tr>
+<tr><td><code>reproduction_capsules</code></td><td>array</td><td>Recorded inputs for reproducing probes</td></tr>
+<tr><td><code>provenance</code></td><td>object or null</td><td>Artifact origin when available</td></tr>
 </tbody>
 </table>
 </div>
@@ -939,10 +987,15 @@ not currently request fresh checks:</p>
 <h3 id="localizationoutcome"><a class="header" href="#localizationoutcome">LocalizationOutcome</a></h3>
 <p>A tagged union with three variants:</p>
 <ul>
-<li><strong>FirstBad</strong> — <code>last_good</code>, <code>first_bad</code> (CommitId), <code>confidence</code></li>
+<li><strong>FirstBad</strong> — <code>last_good</code>, <code>first_bad</code> (CommitId), <code>confidence</code>, <code>basis</code></li>
 <li><strong>SuspectWindow</strong> — <code>lower_bound_exclusive</code>, <code>upper_bound_inclusive</code> (CommitId), <code>confidence</code>, <code>reasons</code> (array of AmbiguityReason)</li>
 <li><strong>Inconclusive</strong> — <code>reasons</code> (array of AmbiguityReason)</li>
 </ul>
+<p>For <code>FirstBad</code>, the two adjacent commits have direct evidence. The <code>basis</code>
+field records the coverage of the sequence. <code>observed_adjacent</code> includes
+<code>unexamined</code>. <code>sampled_no_contradiction</code> adds <code>probed</code>. Only <code>exhaustive</code>
+establishes that the entire supplied sequence was observed without finding
+a contradiction. A boundary alone cannot rule out earlier failures and repairs.</p>
 <h3 id="probeobservation"><a class="header" href="#probeobservation">ProbeObservation</a></h3>
 <div class="table-wrapper">
 <table>
@@ -956,7 +1009,11 @@ not currently request fresh checks:</p>
 <tr><td><code>exit_code</code></td><td>integer or null</td><td>Process exit code</td></tr>
 <tr><td><code>timed_out</code></td><td>boolean</td><td>Whether the probe timed out</td></tr>
 <tr><td><code>duration_ms</code></td><td>integer</td><td>Probe execution time in milliseconds</td></tr>
-<tr><td><code>sequence_index</code></td><td>integer</td><td>Order in which this probe was executed</td></tr>
+<tr><td><code>sequence_index</code></td><td>integer</td><td>Order in which this probe was recorded</td></tr>
+<tr><td><code>stdout</code>, <code>stderr</code></td><td>strings</td><td>Bounded previews, scrubbed by default</td></tr>
+<tr><td><code>signal_number</code></td><td>integer or null</td><td>Signal when available</td></tr>
+<tr><td><code>probe_command</code>, <code>working_dir</code></td><td>strings</td><td>Reproduction details</td></tr>
+<tr><td><code>flake_signal</code></td><td>object or null</td><td>Retry counts and stability evidence</td></tr>
 </tbody>
 </table>
 </div>
@@ -974,16 +1031,39 @@ not currently request fresh checks:</p>
 </div>
 <h2 id="validation"><a class="header" href="#validation">Validation</a></h2>
 <p>To validate a report against the schema programmatically, use any JSON Schema draft-07 validator with the schema file.</p>
+<h2 id="queue-artifacts"><a class="header" href="#queue-artifacts">Queue artifacts</a></h2>
+<p>The merge-queue interface has separate versioned contracts, also generated by
+<code>cargo xtask generate-schema</code> and drift-checked in CI:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Artifact</th><th>Schema</th><th>Version</th></tr>
+</thead>
+<tbody>
+<tr><td>Queue manifest (<code>QueueDiagnosisRequest</code>)</td><td><a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/queue-diagnosis-request.schema.json"><code>schemas/queue-diagnosis-request.schema.json</code></a></td><td><code>0.1.0</code></td></tr>
+<tr><td>Recovery report (<code>RecoveryReport</code>)</td><td><a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/queue-recovery-report.schema.json"><code>schemas/queue-recovery-report.schema.json</code></a></td><td><code>0.2.0</code></td></tr>
+<tr><td>Recovery verification artifact</td><td><a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/queue-recovery-verification.schema.json"><code>schemas/queue-recovery-verification.schema.json</code></a></td><td><code>0.2.0</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>faultline-rs queue diagnose</code> writes a <code>RecoveryReport</code>, including diagnosis
+fidelity/reproduction evidence, findings, experiments, plan, verification,
+outcome, accounting breakdown, and comparison baselines. <code>faultline-rs queue verify</code> writes a <code>RecoveryVerificationArtifact</code> and fails closed on stale
+evidence. Read <code>outcome.state</code> in a report and <code>verification.outcome</code> in
+a verification artifact. Only <code>recovered</code> and <code>verified</code>, respectively,
+indicate success. Schema validation alone cannot establish tree fidelity,
+evidence freshness or a valid ordered plan. Queue artifacts never authorize a
+queue mutation or PR action.</p>
 <h2 id="export-formats"><a class="header" href="#export-formats">Export formats</a></h2>
 <p>Faultline also supports exporting reports to:</p>
 <ul>
-<li><strong>SARIF v2.1.0</strong> — via <code>faultline-sarif</code> crate (<code>to_sarif(&amp;report)</code>)</li>
-<li><strong>JUnit XML</strong> — via <code>faultline-junit</code> crate (<code>to_junit_xml(&amp;report)</code>)</li>
+<li><strong>SARIF v2.1.0</strong> — via <code>faultline-sarif</code> crate (<code>to_sarif(&amp;report, &amp;policy)</code>)</li>
+<li><strong>JUnit XML</strong> — via <code>faultline-junit</code> crate (<code>to_junit_xml(&amp;report, &amp;policy)</code>)</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="predicate-contract"><a class="header" href="#predicate-contract">Predicate Contract</a></h1>
 <p>The predicate is the command that faultline runs at each candidate revision to determine whether the regression is present. It must follow a strict exit code contract.</p>
-<p>For the full contract, see <a href="../../../docs/predicate-contract.html"><code>docs/predicate-contract.md</code></a> in the repository root.</p>
+<p>For the full contract, see <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/predicate-contract.md"><code>docs/predicate-contract.md</code></a> in the repository root.</p>
 <h2 id="exit-classification"><a class="header" href="#exit-classification">Exit classification</a></h2>
 <div class="table-wrapper">
 <table>
@@ -1029,14 +1109,14 @@ cargo test --lib feature_tests
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="exit-codes"><a class="header" href="#exit-codes">Exit Codes</a></h1>
 <p>Faultline uses distinct exit codes to communicate the analysis outcome to calling processes and CI systems.</p>
-<h2 id="cli-exit-codes"><a class="header" href="#cli-exit-codes">CLI exit codes</a></h2>
+<h2 id="history-search-exit-codes"><a class="header" href="#history-search-exit-codes">History search exit codes</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Exit code</th><th>Operator code</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>0</code></td><td><code>Success</code></td><td><code>FirstBad</code> — exact regression commit identified</td></tr>
+<tr><td><code>0</code></td><td><code>Success</code></td><td><code>FirstBad</code> — directly observed adjacent pass/fail pair</td></tr>
 <tr><td><code>1</code></td><td><code>SuspectWindow</code></td><td><code>SuspectWindow</code> — regression narrowed to a range with ambiguity</td></tr>
 <tr><td><code>2</code></td><td><code>ExecutionError</code></td><td>Runtime error (I/O failure, Git error, etc.)</td></tr>
 <tr><td><code>3</code></td><td><code>Inconclusive</code></td><td><code>Inconclusive</code> — insufficient evidence to narrow the window</td></tr>
@@ -1044,16 +1124,37 @@ cargo test --lib feature_tests
 </tbody>
 </table>
 </div>
+<h2 id="queue-exit-codes"><a class="header" href="#queue-exit-codes">Queue exit codes</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Exit</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>0</code></td><td>Diagnosis recovered the remaining queue or verification passed</td></tr>
+<tr><td><code>1</code></td><td>Refused, recovery failed, verification failed or stale evidence</td></tr>
+<tr><td><code>2</code></td><td>Execution error such as a missing input file</td></tr>
+<tr><td><code>3</code></td><td>No action or inconclusive outcome, including a fully passing reconstructed head</td></tr>
+<tr><td><code>4</code></td><td>Invalid arguments, manifest, report or plan</td></tr>
+</tbody>
+</table>
+</div>
+<p>Check the JSON outcome as well as the exit status. A refusal is a completed
+investigation with a report. A command error can leave no new output.
+Interrupted noninteractive Linux probes can exit <code>130</code> in either mode.</p>
 <h2 id="usage-in-ci"><a class="header" href="#usage-in-ci">Usage in CI</a></h2>
-<p>You can use exit codes to drive CI behavior:</p>
-<pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test"
-case $? in
-  0) echo "Exact regression commit found" ;;
+<p>Capture the search status explicitly so this also works under <code>set -e</code>.</p>
+<pre><code class="language-bash">status=0
+faultline-rs --good v1.0 --bad main --cmd "cargo test" || status=$?
+case $status in
+  0) echo "Adjacent passing and failing commits found" ;;
   1) echo "Suspect window identified — manual review needed" ;;
   2) echo "Execution error — check logs" ;;
   3) echo "Inconclusive — increase --max-probes or improve predicate" ;;
   4) echo "Invalid input — check arguments" ;;
+  *) echo "Interrupted or unexpected exit $status" ;;
 esac
+exit "$status"
 </code></pre>
 <h2 id="predicate-exit-codes"><a class="header" href="#predicate-exit-codes">Predicate exit codes</a></h2>
 <p>These are the exit codes your predicate command should return. They are distinct from the CLI exit codes above.</p>
@@ -1065,8 +1166,8 @@ esac
 <tbody>
 <tr><td><code>0</code></td><td>Pass</td><td>Revision is good</td></tr>
 <tr><td><code>125</code></td><td>Skip</td><td>Revision is untestable</td></tr>
-<tr><td>Non-zero (not 125)</td><td>Fail</td><td>Revision exhibits the regression</td></tr>
-<tr><td>Timeout</td><td>Indeterminate</td><td>Predicate did not complete in time</td></tr>
+<tr><td>Other normal nonzero exit</td><td>Fail</td><td>The command failed at this revision</td></tr>
+<tr><td>Timeout or signal termination</td><td>Indeterminate</td><td>No reliable command result</td></tr>
 </tbody>
 </table>
 </div>
@@ -1088,7 +1189,7 @@ esac
 <p><strong>When to use:</strong> Whenever you add, remove, or rename a test. The scenario index (<code>docs/scenarios/scenario_index.md</code>) and behavior map (<code>docs/scenarios/behavior_map.md</code>) must stay in sync with the actual test suite. CI enforces this via the scenario atlas consistency check.</p>
 <p><strong>Example:</strong> The property test <code>prop_exit_code_classification</code> in <code>faultline-probe-exec</code> is listed in the scenario index with its generator (<code>arb exit_code × timed_out</code>), the crate it exercises, and the requirement it validates (Req 2.3–2.6).</p>
 <p><strong>Anti-example:</strong> Adding a new property test to <code>faultline-localization</code> without creating a corresponding entry in the scenario index. The CI check will catch this and fail with <code>"contract broken: scenario atlas"</code>.</p>
-<p><strong>Related ADRs:</strong> <a href="../../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> See <a href="#scenario-index">Scenario Index</a></p>
 <hr>
 <h2 id="3-artifact-first-boundary"><a class="header" href="#3-artifact-first-boundary">3. Artifact-First Boundary</a></h2>
@@ -1104,7 +1205,7 @@ esac
 <p><strong>When to use:</strong> When modifying localization logic, outcome classification, exit code mapping, artifact serialization, or any domain invariant. The verification matrix (<code>docs/verification-matrix.md</code>) specifies which techniques apply to each crate.</p>
 <p><strong>Example:</strong> Adding a new <code>AmbiguityReason</code> variant requires updating the property test <code>prop_ambiguous_observations_yield_suspect_window</code> to cover the new reason, and updating golden snapshots if the HTML rendering changes.</p>
 <p><strong>Anti-example:</strong> Changing the confidence scoring formula in <code>faultline-localization</code> without updating or adding a property test that validates the new behavior. The mutation testing budget for <code>faultline-localization</code> is specifically designed to catch this.</p>
-<p><strong>Related ADRs:</strong> <a href="../../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> <code>prop_suspect_window_confidence_cap</code>, <code>prop_first_bad_requires_direct_evidence</code></p>
 <hr>
 <h2 id="5-replayable-run-memory"><a class="header" href="#5-replayable-run-memory">5. Replayable Run Memory</a></h2>
@@ -1112,7 +1213,7 @@ esac
 <p><strong>When to use:</strong> When modifying the run store, observation persistence, or the localization loop’s caching behavior. The store uses atomic writes and lock files to prevent corruption.</p>
 <p><strong>Example:</strong> <code>faultline-store</code> persists observations to <code>{run_dir}/observations.json</code> using atomic writes (write to <code>.tmp</code>, then rename). When a run is resumed, cached observations are loaded and the localization loop skips already-probed commits. The <code>integration_cached_resume_skips_cached_commits</code> test validates this behavior.</p>
 <p><strong>Anti-example:</strong> Writing observations directly to the final path without atomic rename — a crash mid-write would leave a corrupted file that breaks resume.</p>
-<p><strong>Related ADRs:</strong> <a href="../../adr/0002-git-cli-and-disposable-checkouts.html">ADR-0002: Git CLI and Disposable Checkouts</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0002-git-cli-and-disposable-checkouts.md">ADR-0002: Git CLI and Disposable Checkouts</a>
 <strong>Related Scenarios:</strong> <code>prepare_run_creates_directory_and_request_json</code>, <code>save_and_load_single_observation</code>, <code>integration_cached_resume_skips_cached_commits</code></p>
 <hr>
 <h2 id="6-operator-dossier"><a class="header" href="#6-operator-dossier">6. Operator Dossier</a></h2>
@@ -1120,7 +1221,7 @@ esac
 <p><strong>When to use:</strong> When modifying CLI output formatting, HTML rendering, or adding new diagnostic information to the report. The operator should never need to re-run faultline to understand what happened.</p>
 <p><strong>Example:</strong> The HTML report includes outcome-specific CSS classes (<code>outcome-firstbad</code>, <code>outcome-suspect</code>, <code>outcome-inconclusive</code>), ambiguity reason badges, a temporal observation timeline sorted by <code>sequence_index</code>, and a separate execution surfaces section highlighting CI workflows and build scripts.</p>
 <p><strong>Anti-example:</strong> Rendering the observation timeline in commit-hash alphabetical order instead of probe sequence order — the operator needs to see the temporal flow of the investigation.</p>
-<p><strong>Related ADRs:</strong> <a href="../../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> <code>prop_html_contains_required_data</code>, <code>prop_html_temporal_observation_order</code>, <code>prop_operator_code_exit_code_mapping</code></p>
 <hr>
 <h2 id="7-human-review-gate-after-failing-property"><a class="header" href="#7-human-review-gate-after-failing-property">7. Human Review Gate After Failing Property</a></h2>
@@ -1128,7 +1229,7 @@ esac
 <p><strong>When to use:</strong> In CI configuration and the human review process. Property test failures in CI produce actionable messages identifying which contract was broken and linking to remediation documentation. Golden test failures require explicit <code>cargo insta review</code> acceptance.</p>
 <p><strong>Example:</strong> When <code>prop_binary_narrowing_selects_valid_midpoint</code> fails, CI reports the counterexample (the sequence size and observation pattern that triggered the failure) and links to <code>TESTING.md</code> for remediation steps. A maintainer must review the counterexample and either fix the code or update the property.</p>
 <p><strong>Anti-example:</strong> Configuring CI to ignore property test failures or automatically accepting golden snapshot changes without human review.</p>
-<p><strong>Related ADRs:</strong> <a href="../../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> <code>prop_schema_drift_detection</code>, all <code>proptest!</code> blocks in the workspace</p>
 <hr>
 <h2 id="8-mutation-on-diff"><a class="header" href="#8-mutation-on-diff">8. Mutation-On-Diff</a></h2>
@@ -1187,7 +1288,7 @@ esac
 </div>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="scenario-index"><a class="header" href="#scenario-index">Scenario Index</a></h1>
-<p>This index catalogs every BDD scenario and property test in the faultline workspace. Each entry includes the scenario name, problem description, fixture or generator, crate(s) exercised, artifact(s) produced or validated, invariant or property asserted, related references, and enriched metadata (scenario tier, requirement IDs, artifact contract, mutation surface, criticality, ownership hint, human review required).</p>
+<p>This index catalogs every Rust BDD scenario and property test under <code>crates/</code>, plus the release-workflow Python tests listed in the mixed-source section. The Python tests under <code>tools/sdlc/tests/</code> and <code>tools/merge_queue/tests/</code> are maintained with that tooling and are out of scope for this atlas (run them with their respective <code>python3 -m unittest discover</code> commands). Each entry includes the scenario name, problem description, fixture or generator, crate(s) exercised, artifact(s) produced or validated, invariant or property asserted, related references, and enriched metadata (scenario tier, requirement IDs, artifact contract, mutation surface, criticality, ownership hint, human review required).</p>
 <p>Scenarios are organized by crate tier following the verification matrix.</p>
 <hr>
 <h2 id="domain-tier--property-tests"><a class="header" href="#domain-tier--property-tests">Domain Tier — Property Tests</a></h2>
@@ -1291,6 +1392,7 @@ esac
 <tr><td><code>to_shell_script_with_policy_no_scrub_when_disabled</code></td><td>Scrub-disabled shell script leaves secrets in place</td><td><code>arb_env_pairs()</code></td><td>faultline-types</td><td>—</td><td>Policy: none</td><td>Req 9.5</td><td>domain</td><td>Req 9.5</td><td>—</td><td>faultline-types</td><td>P1</td><td>faultline-types</td><td>no</td></tr>
 <tr><td><code>to_shell_script_with_policy_scrubs_secrets_in_shell_script</code></td><td>Scrub-enabled shell script redacts secret values</td><td><code>KNOWN_SECRETS</code></td><td>faultline-types</td><td>—</td><td>Secret scrubbing</td><td>Req 9.2</td><td>domain</td><td>Req 9.2</td><td>—</td><td>faultline-types</td><td>P1</td><td>faultline-types</td><td>no</td></tr>
 <tr><td><code>to_shell_script_with_policy_skips_invalid_env_keys</code></td><td>Invalid env keys are skipped in shell script</td><td>Mixed keys</td><td>faultline-types</td><td>—</td><td>Input validation</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-types</td><td>P1</td><td>faultline-types</td><td>no</td></tr>
+<tr><td><code>to_shell_script_invalid_env_key_cannot_inject_lines</code></td><td>Env key with newline cannot inject script lines</td><td>Key with embedded newline</td><td>faultline-types</td><td>—</td><td>Injection resistance</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-types</td><td>P0</td><td>faultline-types</td><td>no</td></tr>
 <tr><td><code>prop_redaction_idempotence</code></td><td>Redacting an already-redacted report yields the same report</td><td><code>arb_analysis_report()</code></td><td>faultline-types</td><td>—</td><td>Idempotence</td><td>Req 9.5</td><td>domain</td><td>Req 9.5</td><td>—</td><td>faultline-types</td><td>P0</td><td>faultline-types</td><td>yes</td></tr>
 <tr><td><code>prop_redaction_round_trip_structural_validity</code></td><td>Report stays structurally valid after redact + re-deserialize</td><td><code>arb_analysis_report()</code></td><td>faultline-types</td><td>—</td><td>Structural validity</td><td>Req 9.1</td><td>domain</td><td>Req 9.1</td><td>—</td><td>faultline-types</td><td>P0</td><td>faultline-types</td><td>yes</td></tr>
 </tbody>
@@ -1319,6 +1421,9 @@ esac
 <tr><td><code>next_probe_returns_none_when_converged</code></td><td>No more probes when adjacent pass-fail found</td><td>2-commit seq, Pass+Fail</td><td>faultline-localization</td><td>—</td><td>Convergence detection</td><td>—</td><td>domain</td><td>Req 3.2</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
 <tr><td><code>next_probe_respects_max_probes</code></td><td>Stops probing when max_probes reached</td><td>max_probes=2, 5-commit seq</td><td>faultline-localization</td><td>—</td><td>Budget enforcement</td><td>—</td><td>domain</td><td>Req 3.8</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
 <tr><td><code>next_probe_single_element_returns_none</code></td><td>Single-element sequence returns None</td><td>1-commit seq</td><td>faultline-localization</td><td>—</td><td>Edge case</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-localization</td><td>P2</td><td>faultline-localization</td><td>no</td></tr>
+<tr><td><code>next_tail_probe_samples_after_boundary</code></td><td>Tail verification targets an unobserved commit after the boundary</td><td>6-commit seq with adjacent pass/fail</td><td>faultline-localization</td><td>—</td><td>Escalation selection</td><td>#103</td><td>domain</td><td>—</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
+<tr><td><code>next_tail_probe_stops_when_tail_observed</code></td><td>Tail verification stops when the tail is fully observed</td><td>3-commit seq with all commits observed</td><td>faultline-localization</td><td>—</td><td>Termination</td><td>#103</td><td>domain</td><td>—</td><td>—</td><td>faultline-localization</td><td>P1</td><td>faultline-localization</td><td>no</td></tr>
+<tr><td><code>non_monotonic_evidence_requires_an_observed_fail_below_a_pass</code></td><td>Non-monotonic evidence requires an observed fail below a pass</td><td>3-commit seq</td><td>faultline-localization</td><td>—</td><td>Evidence scope</td><td>#103</td><td>domain</td><td>—</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
 <tr><td><code>exact_boundary_when_adjacent</code></td><td>Adjacent Pass-Fail yields FirstBad</td><td>3-commit seq, binary narrowing</td><td>faultline-localization</td><td>—</td><td>Outcome correctness</td><td>Req 3.2</td><td>domain</td><td>Req 3.2</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
 <tr><td><code>skipped_midpoint_yields_suspect_window</code></td><td>Skip between boundaries yields SuspectWindow</td><td>3-commit seq, mid=Skip</td><td>faultline-localization</td><td>—</td><td>Ambiguity detection</td><td>Req 3.3</td><td>domain</td><td>Req 3.3</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
 <tr><td><code>indeterminate_midpoint_yields_suspect_window</code></td><td>Indeterminate between boundaries yields SuspectWindow</td><td>3-commit seq, mid=Indeterminate</td><td>faultline-localization</td><td>—</td><td>Ambiguity detection</td><td>Req 3.4</td><td>domain</td><td>Req 3.4</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-localization</td><td>no</td></tr>
@@ -1434,6 +1539,52 @@ esac
 <tr><td><code>false_positives_are_not_scrubbed</code></td><td>All FALSE_POSITIVES entries pass through unchanged</td><td><code>FALSE_POSITIVES</code> corpus</td><td>faultline-fixtures</td><td>—</td><td>Fixture corpus</td><td>Req 9.2</td><td>domain</td><td>Req 9.2</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
 <tr><td><code>sentinel_values_have_correct_prefix</code></td><td>Sentinel env values carry the SENTINEL_ prefix</td><td><code>arb_sentinel_value()</code></td><td>faultline-fixtures</td><td>—</td><td>Fixture generator</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
 <tr><td><code>arb_report_with_sentinels_has_non_empty_sentinels</code></td><td>Generated report contains non-empty sentinel values</td><td><code>arb_analysis_report_with_sentinels()</code></td><td>faultline-fixtures</td><td>—</td><td>Fixture generator</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
+<tr><td><code>queue_single_regression_ground_truth</code></td><td>Queue builder produces 20-commit queue failing from position 14</td><td><code>QueueFixtureBuilder::single_regression(20, 14)</code></td><td>faultline-fixtures</td><td>—</td><td>Builder correctness</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
+<tr><td><code>queue_custom_marks_ground_truth</code></td><td>Queue builder honors custom per-position marks</td><td><code>QueueFixtureBuilder::custom</code></td><td>faultline-fixtures</td><td>—</td><td>Builder correctness</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
+<tr><td><code>queue_empty_has_no_failing_position</code></td><td>Empty queue has no commits and no failing position</td><td><code>QueueFixtureBuilder::single_regression(0, 0)</code></td><td>faultline-fixtures</td><td>—</td><td>Edge case</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P2</td><td>faultline-fixtures</td><td>no</td></tr>
+<tr><td><code>queue_predicate_script_shape</code></td><td>Marker predicate script branches on pass for sh and PowerShell</td><td><code>queue_predicate_script</code></td><td>faultline-fixtures</td><td>—</td><td>Oracle shape</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
+<tr><td><code>queue_predicate_timeout_skip_and_flaky_marks</code></td><td>Timeout, skip, and flaky marks build with no failing position</td><td><code>QueueFixtureBuilder::custom</code> with special marks</td><td>faultline-fixtures</td><td>—</td><td>Edge case</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-fixtures</td><td>P1</td><td>faultline-fixtures</td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="faultline-qual"><a class="header" href="#faultline-qual">faultline-qual</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Scenario</th><th>Problem</th><th>Fixture/Generator</th><th>Crate(s)</th><th>Artifact</th><th>Invariant</th><th>Refs</th><th>Tier</th><th>Req IDs</th><th>Contract</th><th>Mutation Surface</th><th>Crit</th><th>Owner</th><th>Review</th></tr>
+</thead>
+<tbody>
+<tr><td><code>single_regression_at_head</code></td><td>20-commit queue failing from position 1 localizes exactly</td><td><code>QueueFixtureBuilder::single_regression(20, 1)</code> + live localize</td><td>faultline-qual</td><td>—</td><td>Exact attribution</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>single_regression_mid_queue</code></td><td>20-commit queue failing from position 7 localizes exactly</td><td><code>QueueFixtureBuilder::single_regression(20, 7)</code> + live localize</td><td>faultline-qual</td><td>—</td><td>Exact attribution</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>single_regression_at_fourteen</code></td><td>20-commit queue failing from position 14 localizes exactly</td><td><code>QueueFixtureBuilder::single_regression(20, 14)</code> + live localize</td><td>faultline-qual</td><td>—</td><td>Exact attribution</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>single_regression_at_tail</code></td><td>20-commit queue failing only at the head localizes exactly</td><td><code>QueueFixtureBuilder::single_regression(20, 19)</code> + live localize</td><td>faultline-qual</td><td>—</td><td>Exact attribution</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>repaired_queue_head_passes_is_rejected</code></td><td>Queue whose declared bad endpoint evaluates Pass is rejected as a boundary error</td><td>Repaired queue (Pass×10, Fail×5, Pass×5) + live localize</td><td>faultline-qual</td><td>—</td><td>Boundary validation</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>interior_repair_is_misattributed_by_adjacent_search</code></td><td>Interior repair is currently misattributed by adjacent-boundary search</td><td>Repaired queue (Pass×10, Fail×2, Pass, Fail×7) + live localize</td><td>faultline-qual</td><td>—</td><td>Known limitation characterization</td><td>#103</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>observing_a_repair_forces_a_non_monotonic_window</code></td><td>Recording a repair forces a low-confidence non-monotonic window</td><td>Synthetic observations with Fail below Pass</td><td>faultline-qual</td><td>—</td><td>Reporting contract</td><td>—</td><td>domain</td><td>—</td><td>—</td><td>faultline-localization</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>verification_finds_the_interior_repair</code></td><td>Budgeted tail verification turns an interior repair into a non-monotonic window</td><td>Repaired queue with <code>MonotonicityCheck::Sample(8)</code></td><td>faultline-qual</td><td>—</td><td>Escalation contract</td><td>#103</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>flaky_interior_keeps_monotonic_verdict_with_degraded_confidence</code></td><td>Retried flaky midpoint keeps the monotonic verdict at medium confidence</td><td>Flaky interior mark with two retries</td><td>faultline-qual</td><td>—</td><td>Flake tolerance</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>timeout_at_boundary_yields_indeterminate_window</code></td><td>Hanging boundary commit yields an indeterminate suspect window</td><td>Timeout mark at the transition plus 2s probe timeout</td><td>faultline-qual</td><td>—</td><td>Honest uncertainty</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>default_search_reports_observed_adjacent_with_unexamined_revisions</code></td><td>Default search reports an observed adjacent pair and accounts for unexamined revisions</td><td>20-commit persistent regression + live localize</td><td>faultline-qual</td><td>-</td><td>Basis honesty</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>sample_verification_without_contradiction_reports_unexamined_revisions</code></td><td>Bounded sample without contradiction reports remaining unexamined revisions</td><td>20-commit persistent regression + <code>MonotonicityCheck::Sample(3)</code></td><td>faultline-qual</td><td>-</td><td>Sampling is not proof</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>exhaustive_verification_observes_every_revision</code></td><td>Exhaustive verification observes every revision exactly once</td><td>20-commit persistent regression + <code>MonotonicityCheck::Exhaustive</code></td><td>faultline-qual</td><td>-</td><td>Exhaustive basis</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>exhaustive_verification_detects_an_interior_repair</code></td><td>Exhaustive verification classifies the whole sequence and reports an observed repair</td><td>Repaired queue + <code>MonotonicityCheck::Exhaustive</code></td><td>faultline-qual</td><td>-</td><td>Non-monotonic evidence</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>exhaustive_budget_exhaustion_is_not_reported_as_exhaustive</code></td><td>Budget-truncated exhaustive verification reports unexamined revisions</td><td>Persistent regression + <code>max_probes=8</code> + <code>MonotonicityCheck::Exhaustive</code></td><td>faultline-qual</td><td>-</td><td>No overclaim under budget</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>skip_at_boundary_yields_skipped_window</code></td><td>Skipped boundary commit yields a skipped suspect window</td><td>Skip mark (exit 125) at the transition</td><td>faultline-qual</td><td>—</td><td>Honest uncertainty</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>single_bad_pr_recovers_with_verified_reconstructed_queue</code></td><td>One bad PR in a 20-PR queue is isolated and the reconstructed queue is verified</td><td>20 real PR branches + live predicate + Git merge-tree materialization</td><td>faultline-qual</td><td>recovery-report.json</td><td>Causal isolation and verified recovery</td><td>#108</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>two_independent_bad_prs_are_both_isolated_and_recovered</code></td><td>Two independently bad PRs are both isolated without restarting diagnosis</td><td>20 PR branches, two fail markers</td><td>faultline-qual</td><td>recovery-report.json</td><td>Multiple-fault attribution and reuse</td><td>#106, #108</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>interaction_between_individually_passing_prs_is_identified</code></td><td>Two individually passing PRs that fail together are identified as an interaction subset</td><td>20 PR branches, two gate files</td><td>faultline-qual</td><td>recovery-report.json</td><td>Minimal interaction subset, no independent false blame</td><td>#106, #108</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>repaired_regression_and_later_fault_are_both_isolated</code></td><td>A repaired regression and a later persistent fault are both isolated by reconstructed-change tests</td><td>20 PR branches, transient marker added then deleted plus persistent marker</td><td>faultline-qual</td><td>recovery-report.json</td><td>Masked/repaired fault honesty</td><td>#106</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>multiple_checks_and_multi_commit_prs_are_diagnosed_and_verified</code></td><td>Two failing checks and a multi-commit PR are diagnosed per check and verified together</td><td>20 PR branches, two check predicates, two-commit PR</td><td>faultline-qual</td><td>recovery-report.json</td><td>Multi-check and multi-commit attribution</td><td>#106, #108</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>stale_evidence_and_unverified_policy_refuse_recovery</code></td><td>Unverified boundaries and stale evidence refuse recovery; sampled basis is accepted when allowed</td><td>20 PR branches, policy refusal, mutated queue</td><td>faultline-qual</td><td>recovery-report.json</td><td>Safety boundary and staleness</td><td>#103, #108</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>budget_exhaustion_and_unapplicable_change_stay_honest</code></td><td>Exhausted budgets and conflicting changes yield explicit refusal, not false blame</td><td>20 PR branches with tiny budget; conflicting PR edits</td><td>faultline-qual</td><td>recovery-report.json</td><td>Honest inconclusive outcomes</td><td>#106</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>failed_recovery_verification_is_not_reported_as_recovered</code></td><td>An incomplete recovery plan still failing a check is reported as failed verification</td><td>Two-bad-PR queue with one entry removed</td><td>faultline-qual</td><td>verification result</td><td>Verified recovery claim requires passing reconstructed queue</td><td>#108</td><td>app</td><td>-</td><td>-</td><td>faultline-queue</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>every_regression_position_in_twenty_commit_queue_localizes_exactly</code></td><td>Every regression position 1..19 in a 20-commit queue localizes exactly</td><td>Position-numbered repo + threshold env predicate</td><td>faultline-qual</td><td>-</td><td>All positions exact and budgeted</td><td>#107</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>fifty_and_hundred_commit_queues_stay_near_binary_ideal</code></td><td>50- and 100-commit queues localize near the binary-search ideal</td><td>QueueFixtureBuilder 50 and 100</td><td>faultline-qual</td><td>-</td><td>Probe count near ideal and below naive</td><td>#107</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>build_dependent_probe_localizes_a_compile_failure</code></td><td>A real <code>cargo check</code> build-dependent predicate localizes a compile failure</td><td>10-commit Rust crate fixture</td><td>faultline-qual</td><td>-</td><td>Real build probe economics</td><td>#107</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>cold_warm_resume_and_forced_invalidation_reuse_observations</code></td><td>Cold, warm-resumed, and forced runs reuse or invalidate cached observations</td><td>12-commit queue + shared FileRunStore</td><td>faultline-qual</td><td>-</td><td>Reuse and explicit invalidation</td><td>#107</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>interrupted_investigation_resumes_from_cached_observations</code></td><td>Interrupted investigation resumes from cached observations to the exact verdict</td><td>Interrupting probe wrapper + shared store</td><td>faultline-qual</td><td>-</td><td>Resumption correctness</td><td>#107</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>concurrent_investigations_against_the_same_repo_do_not_interfere</code></td><td>Two investigations against the same repository complete correctly concurrently</td><td>Two threads sharing one scratch repo</td><td>faultline-qual</td><td>-</td><td>Worktree ownership and containment under concurrency</td><td>#107, #101</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-qual</td><td>no</td></tr>
+<tr><td><code>cancellation_stops_a_running_probe_promptly</code></td><td>Cooperative cancellation stops a running Unix probe promptly with cleanup</td><td>Linux run_cancellable + sleep predicate</td><td>faultline-qual</td><td>-</td><td>Bounded cancellation</td><td>#107, #59</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-qual</td><td>no</td></tr>
 </tbody>
 </table>
 </div>
@@ -1455,6 +1606,24 @@ esac
 <tr><td><code>truncate_output_empty_string</code></td><td>Empty string is unchanged</td><td>Empty string</td><td>faultline-probe-exec</td><td>—</td><td>Edge case</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P2</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>signal_termination_sets_signal_number</code></td><td>Signal-killed process sets signal_number field</td><td>Shell probe with self-SIGTERM</td><td>faultline-probe-exec</td><td>—</td><td>Signal detection</td><td>Req 5.1</td><td>adapter</td><td>Req 5.1</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>probe_output_exceeding_limit_is_truncated</code></td><td>Real probe output exceeding limit is truncated</td><td>Shell probe with large output</td><td>faultline-probe-exec</td><td>—</td><td>Integration truncation</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>timeout_and_cancellation_reap_owned_nested_probes</code></td><td>Timeout and cancellation terminate owned descendants and bound pipe drainage</td><td>Native Linux shell and nested subprocesses</td><td>faultline-probe-exec</td><td>—</td><td>Group shutdown and reaping</td><td>#59</td><td>adapter</td><td>#59</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>shutdown_reports_failed_group_signal</code></td><td>Group signal errors are surfaced and the direct child is reaped</td><td>Native quiet child and injected group error</td><td>faultline-probe-exec</td><td>—</td><td>Incomplete shutdown</td><td>#59</td><td>adapter</td><td>#59</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>incomplete_shutdown_transfers_child_to_reaper</code></td><td>A child still alive at the shutdown deadline is kept until reaped</td><td>Native child blocked on a test-owned pipe</td><td>faultline-probe-exec</td><td>—</td><td>Bounded shutdown and late reap</td><td>#59</td><td>adapter</td><td>#59</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>shutdown_distinguishes_abandoned_output_from_eof</code></td><td>Read and polling errors report abandoned output</td><td>Injected pipe errors and native child fixtures</td><td>faultline-probe-exec</td><td>—</td><td>Honest shutdown diagnostics</td><td>#59</td><td>adapter</td><td>#59</td><td>—</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>capped_output_discards_beyond_cap</code></td><td>Probe output buffer stays bounded past its cap</td><td>CappedOutput pushes</td><td>faultline-probe-exec</td><td>-</td><td>Memory bound</td><td>-</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>preview_marks_dropped_output_even_at_exact_cap</code></td><td>Dropped bytes are marked even when the retained length equals the cap</td><td>CappedOutput at exact cap with dropped flag</td><td>faultline-probe-exec</td><td>-</td><td>Output honesty</td><td>#99</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_timeout_enforced_for_continuous_output</code></td><td>A continuously spewing probe is killed at its timeout</td><td>Shell probe with infinite output</td><td>faultline-probe-exec</td><td>—</td><td>Timeout enforcement</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_returns_when_grandchild_holds_stdout_open</code></td><td>Probe returns when a grandchild holds stdout open</td><td>Shell probe with background sleep</td><td>faultline-probe-exec</td><td>—</td><td>Timeout bound</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>wait_bounded_gives_up_on_live_child</code></td><td>Bounded wait returns instead of hanging on a live child</td><td>Unkilled sleep helper</td><td>faultline-probe-exec</td><td>—</td><td>Timeout bound</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>drain_remaining_preserves_queued_stderr_when_stdout_held_open</code></td><td>Held-open stdout cannot starve queued stderr in the post-exit drain</td><td>Held channel sender plus queued chunk</td><td>faultline-probe-exec</td><td>—</td><td>Output completeness</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_stderr_survives_grandchild_holding_stdout_open</code></td><td>Real probe stderr survives a grandchild holding stdout open</td><td>Shell probe with background sleep plus stderr marker</td><td>faultline-probe-exec</td><td>—</td><td>Output completeness</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_kills_descendant_tree_on_timeout</code></td><td>Timed-out probe kills its descendant tree on Windows</td><td>Shell probe spawning a detached sleeper (Windows)</td><td>faultline-probe-exec</td><td>—</td><td>Descendant termination</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>descendant_with_closed_pipes_cannot_outlive_probe</code></td><td>A descendant that closes both streams is still killed with the probe group</td><td>Native Linux background worker appending to a file</td><td>faultline-probe-exec</td><td>—</td><td>Group containment independent of pipe EOF</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>reader_thread_budget_rejects_excess_and_releases_slots</code></td><td>Reader-thread budget rejects excess slots and releases them on drop</td><td>Local atomic counter</td><td>faultline-probe-exec</td><td>Bounded-resource error</td><td>Campaign-wide reader bound</td><td>#101</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>pipe_accumulation_is_capped_and_marks_dropped</code></td><td>Unix pipe accumulation is capped and marks discarded bytes as dropped</td><td>UnixStream pair with an 8-byte cap</td><td>faultline-probe-exec</td><td>Capped buffer + dropped flag</td><td>Bounded output memory</td><td>#101</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_establishes_native_job_containment</code></td><td>Probe is assigned to a native Job Object using the SDK layout</td><td>Windows shell probe</td><td>faultline-probe-exec</td><td>—</td><td>Native containment established</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_job_contains_descendant_after_normal_exit</code></td><td>Detached descendant stops when a normally-exiting probe closes its job</td><td>Windows background writer outside the pipes</td><td>faultline-probe-exec</td><td>—</td><td>Job lifetime outlives probe verdict</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>probe_taskkill_fallback_contains_timeout_tree</code></td><td>Taskkill fallback contains a timed-out probe’s descendant tree</td><td>Windows background writer plus forced job-setup failure</td><td>faultline-probe-exec</td><td>—</td><td>Fallback guarantee (timeouts only)</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
 </tbody>
 </table>
 </div>
@@ -1522,8 +1691,11 @@ esac
 <tr><td><code>prop_codeowners_parser_determinism</code></td><td>CODEOWNERS parsing is deterministic for any content and path</td><td>Random CODEOWNERS content + paths</td><td>faultline-git</td><td>—</td><td>P55: Parser determinism</td><td>Req 1.3</td><td>adapter</td><td>Req 1.3</td><td>—</td><td>faultline-git</td><td>P0</td><td>faultline-git</td><td>yes</td></tr>
 <tr><td><code>changed_paths_detects_add_modify_delete_rename</code></td><td>Git diff parsing detects add, modify, delete, and rename</td><td>GitRepoBuilder with mixed ops</td><td>faultline-git</td><td>—</td><td>Diff parsing correctness</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P0</td><td>faultline-git</td><td>no</td></tr>
 <tr><td><code>changed_paths_empty_diff_returns_empty_vec</code></td><td>Empty diff returns empty changed paths</td><td>GitRepoBuilder with no changes</td><td>faultline-git</td><td>—</td><td>Edge case</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P2</td><td>faultline-git</td><td>no</td></tr>
+<tr><td><code>recent_owned_worktree_is_not_deleted_by_concurrent_construction</code></td><td>Recent owned scratch worktree survives another adapter’s startup cleanup</td><td>GitRepoBuilder + recent owner marker</td><td>faultline-git</td><td>-</td><td>Concurrent ownership safety</td><td>#107</td><td>adapter</td><td>-</td><td>-</td><td>faultline-git</td><td>P1</td><td>faultline-git</td><td>no</td></tr>
+<tr><td><code>stale_owned_worktree_is_reclaimed_on_construction</code></td><td>Expired owned scratch worktree and marker are reclaimed</td><td>GitRepoBuilder + expired owner marker</td><td>faultline-git</td><td>-</td><td>Stale cleanup correctness</td><td>#107</td><td>adapter</td><td>-</td><td>-</td><td>faultline-git</td><td>P1</td><td>faultline-git</td><td>no</td></tr>
 <tr><td><code>cleans_stale_worktrees_on_construction</code></td><td>GitAdapter cleans stale worktrees on construction</td><td>GitRepoBuilder + stale worktree</td><td>faultline-git</td><td>—</td><td>Cleanup correctness</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P1</td><td>faultline-git</td><td>no</td></tr>
 <tr><td><code>cleanup_checkout_returns_ok_on_missing_directory</code></td><td>cleanup_checkout returns Ok for missing directory</td><td>Non-existent path</td><td>faultline-git</td><td>—</td><td>Graceful degradation</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P2</td><td>faultline-git</td><td>no</td></tr>
+<tr><td><code>canonical_root_and_checkout_from_nested_paths</code></td><td>Root and nested paths in relative and absolute form</td><td>Real Git worktree</td><td>faultline-git</td><td>Linked checkout</td><td>Canonical root and usable absolute checkout</td><td>#58</td><td>adapter</td><td>#58</td><td>-</td><td>faultline-git</td><td>P0</td><td>faultline-git</td><td>no</td></tr>
 <tr><td><code>exact_first_bad_commit_real_git</code></td><td>End-to-end localization finds exact first bad commit</td><td>GitRepoBuilder + real git</td><td>faultline-git</td><td>—</td><td>Integration correctness</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P0</td><td>faultline-git</td><td>no</td></tr>
 <tr><td><code>first_parent_merge_history_real_git</code></td><td>First-parent merge history linearized correctly</td><td>GitRepoBuilder with merges</td><td>faultline-git</td><td>—</td><td>Linearization correctness</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P0</td><td>faultline-git</td><td>no</td></tr>
 <tr><td><code>invalid_boundaries_real_git</code></td><td>Invalid boundaries rejected by real git adapter</td><td>GitRepoBuilder + invalid boundaries</td><td>faultline-git</td><td>—</td><td>Boundary validation</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-git</td><td>P0</td><td>faultline-git</td><td>no</td></tr>
@@ -1635,6 +1807,7 @@ esac
 <tr><th>Scenario</th><th>Problem</th><th>Fixture/Generator</th><th>Crate(s)</th><th>Artifact</th><th>Invariant</th><th>Refs</th><th>Tier</th><th>Req IDs</th><th>Contract</th><th>Mutation Surface</th><th>Crit</th><th>Owner</th><th>Review</th></tr>
 </thead>
 <tbody>
+<tr><td><code>monotonicity_sample_zero_is_rejected_before_probing</code></td><td>Zero monotonicity sample is rejected before any probe executes</td><td>Mock ports + <code>MonotonicityCheck::Sample(0)</code></td><td>faultline-app</td><td>Typed error</td><td>Validation boundary</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P1</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>integration_cached_resume_skips_cached_commits</code></td><td>Cached observations are reused on resume</td><td>Mock ports + 5-commit seq</td><td>faultline-app</td><td>—</td><td>Resume correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>integration_good_boundary_fail_yields_invalid_boundary</code></td><td>Good boundary returning Fail yields InvalidBoundary error</td><td>Mock ports + 5-commit seq</td><td>faultline-app</td><td>—</td><td>Boundary validation</td><td>Req 10.1–10.5</td><td>app</td><td>Req 10.1–10.5</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>integration_bad_boundary_pass_yields_invalid_boundary</code></td><td>Bad boundary returning Pass yields InvalidBoundary error</td><td>Mock ports + 5-commit seq</td><td>faultline-app</td><td>—</td><td>Boundary validation</td><td>Req 10.1–10.5</td><td>app</td><td>Req 10.1–10.5</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
@@ -1642,8 +1815,10 @@ esac
 <tr><td><code>integration_full_localization_loop_with_mock_ports</code></td><td>Full localization loop produces correct report with all fields</td><td>Mock ports + 10-commit seq</td><td>faultline-app</td><td>analysis.json</td><td>End-to-end correctness</td><td>—</td><td>app</td><td>—</td><td>analysis.json</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>integration_flake_retries_attach_flake_signal</code></td><td>Flake retries attach FlakeSignal to observations</td><td>Mock ports + retries=2</td><td>faultline-app</td><td>—</td><td>Flake signal attachment</td><td>Req 3.1, 3.4, 3.5</td><td>app</td><td>Req 3.1, 3.4, 3.5</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>integration_default_retries_no_flake_signal</code></td><td>Default retries (0) produce no FlakeSignal</td><td>Mock ports + default policy</td><td>faultline-app</td><td>—</td><td>Default no signal</td><td>Req 3.6</td><td>app</td><td>Req 3.6</td><td>—</td><td>faultline-app</td><td>P1</td><td>faultline-app</td><td>no</td></tr>
+<tr><td><code>empty_retry_batch_returns_domain_error</code></td><td>Empty retry batch returns a domain error</td><td>Empty observation vector</td><td>faultline-app</td><td>Typed error</td><td>Retry aggregation requires an observation</td><td>#54</td><td>app</td><td>–</td><td>–</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>integration_flaky_commit_majority_vote</code></td><td>Flaky commit classified by majority vote</td><td>Mock ports + mixed results</td><td>faultline-app</td><td>—</td><td>Majority vote</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
-<tr><td><code>prop_probe_count_respects_max_probes</code></td><td>Probe count never exceeds max_probes</td><td><code>max_probes in 1..=10</code>, 20-commit seq</td><td>faultline-app</td><td>—</td><td>P3: Budget enforcement</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>yes</td></tr>
+<tr><td><code>prop_probe_count_respects_max_probes</code></td><td>Probe count never exceeds max_probes</td><td><code>max_probes in 1..=10</code>, 20-commit seq</td><td>faultline-app</td><td>-</td><td>P3: Budget enforcement</td><td>-</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>yes</td></tr>
+<tr><td><code>reserve_sequence_index_refuses_to_wrap</code></td><td>Sequence index allocator refuses to wrap and does not advance the cursor</td><td><code>u64::MAX</code> cursor</td><td>faultline-app</td><td>-</td><td>Resume ordering</td><td>#99</td><td>app</td><td>-</td><td>-</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>no</td></tr>
 <tr><td><code>prop_good_boundary_fail_yields_invalid_boundary</code></td><td>Good boundary Fail always yields InvalidBoundary</td><td><code>n in 3..=20</code></td><td>faultline-app</td><td>—</td><td>P9: Boundary validation</td><td>Req 10.1–10.5</td><td>app</td><td>Req 10.1–10.5</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>yes</td></tr>
 <tr><td><code>prop_bad_boundary_pass_yields_invalid_boundary</code></td><td>Bad boundary Pass always yields InvalidBoundary</td><td><code>n in 3..=20</code></td><td>faultline-app</td><td>—</td><td>P9: Boundary validation</td><td>Req 10.1–10.5</td><td>app</td><td>Req 10.1–10.5</td><td>—</td><td>faultline-app</td><td>P0</td><td>faultline-app</td><td>yes</td></tr>
 </tbody>
@@ -1660,9 +1835,13 @@ esac
 <tbody>
 <tr><td><code>rejects_both_cmd_and_program</code></td><td>Providing both –cmd and –program is rejected</td><td>CLI args</td><td>faultline-rs</td><td>—</td><td>Input validation</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>rejects_neither_cmd_nor_program</code></td><td>Providing neither –cmd nor –program is rejected</td><td>CLI args</td><td>faultline-rs</td><td>—</td><td>Input validation</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>monotonicity_mode_parser_accepts_off_sample_and_exhaustive</code></td><td>Monotonicity flag parser accepts off, sample, sample:N, exhaustive and rejects invalid values</td><td>CLI parser inputs</td><td>faultline-rs</td><td>Parsed mode or error</td><td>Explicit escalation modes</td><td>#103</td><td>app</td><td>-</td><td>-</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>help_output_describes_all_flags</code></td><td>–help output lists all expected flags</td><td>CLI –help</td><td>faultline-rs</td><td>—</td><td>Flag completeness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>help_output_describes_reproduce_subcommand</code></td><td>–help output describes reproduce subcommand</td><td>CLI –help</td><td>faultline-rs</td><td>—</td><td>Subcommand completeness</td><td>Req 4.3</td><td>app</td><td>Req 4.3</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>golden_cli_help</code></td><td>Golden snapshot of CLI –help text</td><td>CLI –help</td><td>faultline-rs</td><td>help snapshot</td><td>Golden contract</td><td>Req 3.4</td><td>app</td><td>Req 3.4</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
+<tr><td><code>probe_bounds_accept_defaults</code></td><td>Default probe flag bounds are accepted</td><td>CLI validator inputs</td><td>faultline-rs</td><td>—</td><td>Bound acceptance</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>probe_bounds_reject_unbounded_values</code></td><td>Zero or excessive timeout and retries, and zero max-probes, are rejected</td><td>CLI validator inputs</td><td>faultline-rs</td><td>—</td><td>Bound rejection</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>invalid_input_errors_map_to_exit_four</code></td><td>Invalid-input errors map to exit code 4 and execution errors to 2</td><td>Hand-built errors</td><td>faultline-rs</td><td>—</td><td>Exit code mapping</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>exit_code_0_for_first_bad</code></td><td>FirstBad outcome maps to exit code 0</td><td>Hand-built outcome</td><td>faultline-rs</td><td>—</td><td>Exit code mapping</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>exit_code_1_for_suspect_window</code></td><td>SuspectWindow outcome maps to exit code 1</td><td>Hand-built outcome</td><td>faultline-rs</td><td>—</td><td>Exit code mapping</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>exit_code_3_for_inconclusive</code></td><td>Inconclusive outcome maps to exit code 3</td><td>Hand-built outcome</td><td>faultline-rs</td><td>—</td><td>Exit code mapping</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
@@ -1683,6 +1862,7 @@ esac
 <tr><td><code>prop_operator_code_exit_code_mapping</code></td><td>Exit code mapping is consistent for all outcomes</td><td><code>arb_localization_outcome()</code></td><td>faultline-rs</td><td>—</td><td>P19: Exit code mapping</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
 <tr><td><code>prop_cli_help_flag_completeness</code></td><td>CLI –help lists all expected flags</td><td>Random seed</td><td>faultline-rs</td><td>—</td><td>P20: Flag completeness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
 <tr><td><code>smoke_cli_identity_matches_install_name</code></td><td>Cargo-selected executable reports the published package name in help and version</td><td>CARGO_BIN_EXE_faultline-rs + real CLI process</td><td>faultline-rs</td><td>Help and version output</td><td>Package/executable identity cannot be satisfied by a stale inferred binary</td><td>Issue #52</td><td>integration</td><td>—</td><td>CLI identity</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
+<tr><td><code>linux_preserves_terminal_input_and_cancels_noninteractive_groups</code></td><td>Linux terminal input remains usable and nonterminal interrupts reap owned descendants</td><td>Linux pseudoterminal and finite fixture probe</td><td>faultline-rs</td><td>—</td><td>Terminal cancellation</td><td>#59</td><td>adapter</td><td>#59</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>smoke_cli_produces_artifacts</code></td><td>End-to-end CLI run produces analysis.json and index.html</td><td>GitRepoBuilder + real CLI binary</td><td>faultline-rs</td><td>analysis.json, index.html</td><td>Smoke test</td><td>—</td><td>integration</td><td>—</td><td>analysis.json, index.html</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
 <tr><td><code>bundle_format_dir_parses_from_clap</code></td><td>bundle –format dir parses correctly from clap</td><td>CLI args</td><td>faultline-rs</td><td>—</td><td>Input parsing</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>bundle_format_tar_gz_parses_from_clap</code></td><td>bundle –format tar.gz parses correctly from clap</td><td>CLI args</td><td>faultline-rs</td><td>—</td><td>Input parsing</td><td>—</td><td>app</td><td>—</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
@@ -1701,6 +1881,7 @@ esac
 <tr><td><code>cli_diff_runs_loads_from_report_json_file_path</code></td><td>diff-runs loads from a report.json file path</td><td>TempDir + report.json</td><td>faultline-rs</td><td>—</td><td>Artifact loading</td><td>Req 6.1</td><td>app</td><td>Req 6.1</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
 <tr><td><code>cli_diff_runs_errors_on_nonexistent_file</code></td><td>diff-runs errors on a nonexistent file path</td><td>Missing file</td><td>faultline-rs</td><td>—</td><td>Error handling</td><td>Req 6.1</td><td>app</td><td>Req 6.1</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>cli_reproduce_loads_from_analysis_json_only_directory</code></td><td>reproduce loads from an analysis.json-only directory</td><td>TempDir + analysis.json</td><td>faultline-rs</td><td>—</td><td>Artifact loading</td><td>Req 6.1</td><td>app</td><td>Req 6.1</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
+<tr><td><code>cli_reproduce_scrubs_local_capsules_without_mutating_the_run</code></td><td>Stored secret-shaped command arguments can reach a reproduction summary or script</td><td>Full report with Shell and Exec capsules</td><td>faultline-rs</td><td>CLI stdout and original file</td><td>Both forms respect the output policy and leave local evidence intact</td><td>#122</td><td>entry</td><td>-</td><td>Redaction</td><td>reproduction</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>cli_reproduce_loads_from_report_json_only_directory</code></td><td>reproduce loads from a report.json-only directory</td><td>TempDir + report.json</td><td>faultline-rs</td><td>—</td><td>Artifact loading</td><td>Req 6.1</td><td>app</td><td>Req 6.1</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
 <tr><td><code>cli_reproduce_errors_on_empty_directory</code></td><td>reproduce errors when directory has no loadable report</td><td>Empty dir</td><td>faultline-rs</td><td>—</td><td>Error handling</td><td>Req 6.1</td><td>app</td><td>Req 6.1</td><td>—</td><td>faultline-rs</td><td>P1</td><td>faultline-rs</td><td>no</td></tr>
 <tr><td><code>cli_export_markdown_loads_from_analysis_json_only_directory</code></td><td>export markdown loads from analysis.json-only directory</td><td>TempDir + analysis.json</td><td>faultline-rs</td><td>—</td><td>Artifact loading</td><td>Req 6.1</td><td>app</td><td>Req 6.1</td><td>—</td><td>faultline-rs</td><td>P0</td><td>faultline-rs</td><td>yes</td></tr>
@@ -1753,6 +1934,15 @@ esac
 <tr><td><code>slugify_works</code></td><td>Slugify produces correct kebab-case</td><td>Fixed strings</td><td>xtask</td><td>—</td><td>String transformation</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>extract_test_names_finds_standard_tests</code></td><td>Test name extraction finds #[test] functions</td><td>Sample source</td><td>xtask</td><td>—</td><td>Extraction correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>extract_test_names_finds_proptest_fns</code></td><td>Test name extraction finds proptest functions</td><td>Sample source</td><td>xtask</td><td>—</td><td>Extraction correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>extract_test_names_ignores_string_literals</code></td><td>Test-shaped text inside string literals is not counted as a test</td><td>Source with raw-string fixture</td><td>xtask</td><td>—</td><td>Extraction soundness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P0</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>extract_test_names_ignores_nested_comments_and_byte_strings</code></td><td>Test-shaped text inside nested comments and byte strings is not counted</td><td>Source with nested comment and byte raw fixture</td><td>xtask</td><td>—</td><td>Extraction soundness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>extract_test_names_finds_same_line_and_pub_tests</code></td><td>Same-line and pub test declarations are extracted</td><td>Source with same-line and pub test fns</td><td>xtask</td><td>—</td><td>Extraction correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>extract_test_names_ignores_c_string_phantoms</code></td><td>Test-shaped text inside C and raw C strings is not counted</td><td>Source with C-string fixtures</td><td>xtask</td><td>—</td><td>Extraction soundness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P0</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>extract_test_names_ignores_identifier_ending_in_prefix_letter</code></td><td>Identifier plus normal string is not misread as a prefixed literal</td><td>Source with identifier abutting a string</td><td>xtask</td><td>-</td><td>Extraction soundness</td><td>-</td><td>app</td><td>-</td><td>-</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>escaped_apostrophe_literal_does_not_hide_later_tests</code></td><td>Escaped apostrophe char literal does not hide later tests</td><td>Source containing an escaped-apostrophe literal before a real test</td><td>xtask</td><td>-</td><td>Extraction soundness</td><td>#99</td><td>app</td><td>-</td><td>-</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>unicode_escape_underscores_do_not_hide_later_tests</code></td><td>Unicode escape with underscores does not hide later tests</td><td>Source containing a long unicode char literal before a real test</td><td>xtask</td><td>-</td><td>Extraction soundness</td><td>#99</td><td>app</td><td>-</td><td>-</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>hex_escape_literals_do_not_hide_later_tests</code></td><td>Hex-escaped char literals (including <code>\x27</code>) do not hide later tests</td><td>Source containing <code>\x41</code> and <code>\x27</code> literals before a real test</td><td>xtask</td><td>-</td><td>Extraction soundness</td><td>#99</td><td>app</td><td>-</td><td>-</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
+<tr><td><code>lifetimes_are_not_mistaken_for_char_literals</code></td><td>Lifetimes are not consumed as char literals</td><td>Source with generic lifetime parameters</td><td>xtask</td><td>-</td><td>Extraction correctness</td><td>-</td><td>app</td><td>-</td><td>-</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>extract_index_entries_parses_table</code></td><td>Scenario index table parsing works</td><td>Sample Markdown table</td><td>xtask</td><td>—</td><td>Parse correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>check_consistency_reports_symmetric_difference</code></td><td>Consistency check reports missing/extra entries</td><td>Mismatched sets</td><td>xtask</td><td>—</td><td>Diff correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P0</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>check_consistency_perfect_match_is_ok</code></td><td>Consistency check passes for matching sets</td><td>Identical sets</td><td>xtask</td><td>—</td><td>Happy path</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
@@ -1785,11 +1975,6 @@ esac
 <tr><td><code>check_links_reports_broken</code></td><td>Broken links reported as error</td><td>TempDir + broken link</td><td>xtask</td><td>—</td><td>Error reporting</td><td>Req 10.2</td><td>app</td><td>Req 10.2</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>collect_markdown_files_finds_root_and_docs</code></td><td>Markdown file collection finds root and docs/ files</td><td>TempDir + nested Markdown</td><td>xtask</td><td>—</td><td>File discovery</td><td>Req 10.2</td><td>app</td><td>Req 10.2</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>fixture_repo_has_three_commits</code></td><td>Smoke test fixture repo has expected commit count</td><td>GitRepoBuilder</td><td>xtask</td><td>—</td><td>Fixture correctness</td><td>Req 10.1</td><td>app</td><td>Req 10.1</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
-<tr><td><code>extract_test_names</code></td><td>Test name extraction function works correctly</td><td>Sample source</td><td>xtask</td><td>—</td><td>Extraction correctness</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
-<tr><td><code>my_test_one</code></td><td>Test data: standard #[test] function detected by scanner</td><td>Test data in scenarios.rs</td><td>xtask</td><td>—</td><td>Scanner test data</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
-<tr><td><code>my_test_two</code></td><td>Test data: second #[test] function detected by scanner</td><td>Test data in scenarios.rs</td><td>xtask</td><td>—</td><td>Scanner test data</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
-<tr><td><code>name</code></td><td>Test data: proptest function name detected by scanner</td><td>Test data in scenarios.rs</td><td>xtask</td><td>—</td><td>Scanner test data</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
-<tr><td><code>prop_something</code></td><td>Test data: proptest function detected by scanner</td><td>Test data in scenarios.rs</td><td>xtask</td><td>—</td><td>Scanner test data</td><td>—</td><td>app</td><td>—</td><td>—</td><td>xtask</td><td>P2</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>schema_drift_error_message_format</code></td><td>Schema drift error message has correct format</td><td>Modified schema</td><td>xtask</td><td>—</td><td>Error message format</td><td>Req 8.3</td><td>app</td><td>Req 8.3</td><td>—</td><td>xtask</td><td>P1</td><td>xtask</td><td>no</td></tr>
 <tr><td><code>tool_detection_error_message_format</code></td><td>Tool detection error message format is correct</td><td>Random tool names</td><td>xtask</td><td>—</td><td>P44: Error message format</td><td>Req 5.7</td><td>app</td><td>Req 5.7</td><td>—</td><td>xtask</td><td>P0</td><td>xtask</td><td>yes</td></tr>
 <tr><td><code>ci_contract_broken_message_contains_contract_name</code></td><td>CI contract broken message contains contract name</td><td>Random contract names</td><td>xtask</td><td>—</td><td>P46: CI message format</td><td>Req 8.7</td><td>app</td><td>Req 8.7</td><td>—</td><td>xtask</td><td>P0</td><td>xtask</td><td>yes</td></tr>
@@ -1874,7 +2059,18 @@ esac
 </tbody>
 </table>
 </div>
-<h3 id="mixed-source-scoped-publication-contracts"><a class="header" href="#mixed-source-scoped-publication-contracts">Mixed-source scoped publication contracts</a></h3>
+<h3 id="late-qualification-pilot"><a class="header" href="#late-qualification-pilot">Late qualification pilot</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Scenario</th><th>Problem</th><th>Fixture/Generator</th><th>Crate(s)</th><th>Artifact</th><th>Invariant</th><th>Refs</th><th>Tier</th><th>Req IDs</th><th>Contract</th><th>Mutation Surface</th><th>Crit</th><th>Owner</th><th>Review</th></tr>
+</thead>
+<tbody>
+<tr><td>Python: <code>test_live_merge_ready_label_on_both_entry_points</code></td><td>Manual retry or delayed label event finds the PR unlabeled</td><td>Workflow Bash steps, PR and Check fixtures, resolved threads</td><td>SDLC tooling</td><td>Preflight exit and admitted head SHA</td><td>Both entry points require the live merge-ready label</td><td>Issue #66</td><td>tooling</td><td>—</td><td>Late qualification</td><td><code>.github/workflows/late-qualification.yml</code>, <code>tools/sdlc/github_preflight.py</code></td><td>P1</td><td>SDLC</td><td>yes</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="scoped-publication-contracts"><a class="header" href="#scoped-publication-contracts">Scoped publication contracts</a></h3>
 <p>These standard-library Python contracts run through the normal Release Check test step. Their archives are generated; Git, Cargo, registry and clock boundaries are explicit test doubles. They do not qualify actual Cargo archives or authorize a release.</p>
 <div class="table-wrapper">
 <table>
@@ -1908,6 +2104,7 @@ esac
 <tr><td>Python: <code>test_occupied_mismatch_stops_before_any_dry_run_or_upload</code></td><td>Occupied mismatch stops before any dry run or upload</td><td>Standard-library generated 9-fresh/5-anchor archives, mock Git/HTTP/Cargo and fake clock</td><td>release/ci</td><td>Synthetic archives, exact source-file inventory, joined receipts and ordered event trace</td><td>Exact source, mixed graph, cache isolation and safe resumable publication</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_offline_source_list_failure_stops_without_registry_fallback_or_partial_inventory</code></td><td>Offline source list failure stops without registry fallback or partial inventory</td><td>Standard-library generated 9-fresh/5-anchor archives, mock Git/HTTP/Cargo and fake clock</td><td>release/ci</td><td>Synthetic archives, exact source-file inventory, joined receipts and ordered event trace</td><td>Exact source, mixed graph, cache isolation and safe resumable publication</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_offline_source_list_rejects_empty_duplicate_missing_required_and_unsafe_paths</code></td><td>Offline source list rejects empty duplicate missing required and unsafe paths</td><td>Standard-library generated 9-fresh/5-anchor archives, mock Git/HTTP/Cargo and fake clock</td><td>release/ci</td><td>Synthetic archives, exact source-file inventory, joined receipts and ordered event trace</td><td>Exact source, mixed graph, cache isolation and safe resumable publication</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+<tr><td>Python: <code>test_ownership_boundary_rejects_unowned_cache</code></td><td>Ownership boundary rejects unowned cache</td><td>Synthetic package file with mocked POSIX euid</td><td>release/ci</td><td>Owned file passes, mismatched euid raises</td><td>Cache isolation enforces current-user ownership and stays fail-closed without POSIX geteuid</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_paced_ordered_single_crate_dry_run_exact_bytes_upload_and_confirmation</code></td><td>Paced ordered single crate dry run exact bytes upload and confirmation</td><td>Standard-library generated 9-fresh/5-anchor archives, mock Git/HTTP/Cargo and fake clock</td><td>release/ci</td><td>Synthetic archives, exact source-file inventory, joined receipts and ordered event trace</td><td>Exact source, mixed graph, cache isolation and safe resumable publication</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_partial_success_stops_then_resume_skips_matching_published_versions</code></td><td>Partial success stops then resume skips matching published versions</td><td>Standard-library generated 9-fresh/5-anchor archives, mock Git/HTTP/Cargo and fake clock</td><td>release/ci</td><td>Synthetic archives, exact source-file inventory, joined receipts and ordered event trace</td><td>Exact source, mixed graph, cache isolation and safe resumable publication</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_plan_rejects_wrong_inventory_duplicate_order_and_duplicate_json_fields</code></td><td>Plan rejects wrong inventory duplicate order and duplicate json fields</td><td>Standard-library generated 9-fresh/5-anchor archives, mock Git/HTTP/Cargo and fake clock</td><td>release/ci</td><td>Synthetic archives, exact source-file inventory, joined receipts and ordered event trace</td><td>Exact source, mixed graph, cache isolation and safe resumable publication</td><td>Issues #52 and #69</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
@@ -1924,14 +2121,55 @@ esac
 <tr><td>Python: <code>test_mismatching_cached_anchor_is_quarantined_before_exact_replacement</code></td><td>Mismatching cached anchor is recoverably preserved before replacement</td><td>Generated stale archive and exact registry fixture</td><td>release/ci</td><td>Quarantined old bytes and original anchor</td><td>Cache repair preserves recoverable evidence and exact hash</td><td>Issue #52</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_normalized_cli_binary_identity_is_exact</code></td><td>Normalized CLI binary identity is exact</td><td>Generated normalized manifests and lock records</td><td>release/ci</td><td>Rejected archive and absent receipt</td><td>Exact binary and supported internal package identities before upload</td><td>Issue #52</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_orphan_obsolete_private_and_unsupported_internal_lock_records_are_rejected</code></td><td>Orphan obsolete private and unsupported internal lock records are rejected</td><td>Generated normalized manifests and lock records</td><td>release/ci</td><td>Rejected archive and absent receipt</td><td>Exact binary and supported internal package identities before upload</td><td>Issue #52</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+<tr><td>Python: <code>test_branch_check_queue_cannot_displace_publication_tag</code></td><td>Branch queue cannot displace publication tag</td><td>Actual workflow expression and default one-pending queue model</td><td>release/ci</td><td>Old fixed-group cancellation and isolated tag serialization</td><td>Branch arrivals cannot cancel publication pending work</td><td>Issue #52</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/workflows/release.yml</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+<tr><td>Python: <code>test_generated_book_uses_current_cli_install_and_command_names</code></td><td>Book and published command drift</td><td>Workspace version and tracked book</td><td>release/ci</td><td>Landing page, tutorial, print and search index</td><td>Exact install and CLI name agree with the workspace</td><td>#122</td><td>release</td><td>—</td><td>CLI install</td><td><code>docs/book/book/**</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+<tr><td>Python: <code>test_verified_registry_version_disappearing_stops_before_upload</code></td><td>A verified package disappears on a later lookup</td><td>Simulated registry and Cargo</td><td>release/ci</td><td>Ordered event trace</td><td>Positive observations survive the credential boundary and prevent duplicate uploads</td><td>#122</td><td>release</td><td>—</td><td>Publication resume</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+<tr><td>Python: <code>test_registry_preflight_is_bound_to_the_qualified_receipt_and_inventory</code></td><td>An earlier preflight belongs to another candidate</td><td>Generated archives and altered snapshot</td><td>release/ci</td><td>Receipt hash and statuses</td><td>Mismatched receipt or inventory blocks uploads</td><td>#122</td><td>release</td><td>—</td><td>Publication resume</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="queue-diagnostics-and-external-contract"><a class="header" href="#queue-diagnostics-and-external-contract">Queue diagnostics and external contract</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Scenario</th><th>Problem</th><th>Fixture/Generator</th><th>Crate(s)</th><th>Artifact</th><th>Invariant</th><th>Refs</th><th>Tier</th><th>Req IDs</th><th>Contract</th><th>Mutation Surface</th><th>Crit</th><th>Owner</th><th>Review</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fidelity_mismatch_and_missing_expected_commit_refuse_attribution</code></td><td>Mismatched or missing failed merge-group commit must block authoritative attribution</td><td>Real Git merge-queue fixture + live shell probe</td><td>faultline-qual</td><td>RecoveryReport</td><td>Fidelity mismatch/missing refuses plan without probing; explicit opt-out allows exploration but still refuses plan</td><td>#106, #108</td><td>app</td><td>-</td><td>Queue report schema 0.2.0</td><td>attribution safety</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>not_reproduced_is_distinct_from_transient_or_recovered</code></td><td>Passing reconstructed queue must be reported as not reproduced, not recovered or proven transient</td><td>Real Git merge-queue fixture + live shell probe</td><td>faultline-qual</td><td>RecoveryReport</td><td>QueuePasses + NotReproduced -&gt; NoAction, not Recovered</td><td>#107, #108</td><td>app</td><td>-</td><td>Queue report schema 0.2.0</td><td>honesty</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>mismatched_failure_signature_is_mechanism_unverified</code></td><td>Different failure mechanism must not silently stand in</td><td>Real Git merge-queue fixture + live shell probe</td><td>faultline-qual</td><td>RecoveryReport</td><td>Expected signature mismatch yields MechanismUnverified/Inconclusive and refusal</td><td>#106</td><td>app</td><td>-</td><td>Queue report schema 0.2.0</td><td>failure equivalence</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>supplied_observations_reuse_after_identity_validation_and_invalidation</code></td><td>Prior CI observations may be reused only when all identity dimensions match</td><td>Real Git merge-queue fixture + supplied observations</td><td>faultline-qual</td><td>RecoveryReport</td><td>Repository/env/check/tree/commit mismatches rejected; valid baseline/head reused and reduce executions</td><td>#107</td><td>app</td><td>-</td><td>Queue report schema 0.2.0</td><td>evidence reuse</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>tree_equivalent_failed_merge_group_commit_is_recognized_without_claiming_commit_equality</code></td><td>Actual merge-group commit with same tree as reconstructed head can supply evidence without commit equality claim</td><td>Real Git merge-queue fixture + commit-tree actual head</td><td>faultline-qual</td><td>RecoveryReport</td><td>Fidelity verified by tree; reuse recorded as tree_equivalent_expected_head</td><td>#108</td><td>app</td><td>-</td><td>Queue report schema 0.2.0</td><td>fidelity</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>integration_strategies_share_trees_but_preserve_topology</code></td><td>Squash, merge, and rebase representations must produce equivalent trees while preserving expected topology</td><td>Real Git merge-queue fixture with multi-commit PR</td><td>faultline-git</td><td>Git commits</td><td>Merge head has two parents; rebase preserves multi-commit PR as linear commits; full head trees equal</td><td>#108</td><td>adapter</td><td>-</td><td>Queue integration port</td><td>Git topology</td><td>P0</td><td>faultline-git</td><td>no</td></tr>
+<tr><td><code>queue_cli_diagnoses_verifies_and_detects_stale_generation</code></td><td>Automation must invoke queue diagnosis and verification through the CLI without Rust</td><td>Real Git merge-queue fixture + CLI binary</td><td>faultline-rs</td><td>RecoveryReport + verification artifact JSON</td><td>Diagnose recovers and verifies; changed queue generation yields stale_evidence exit 1</td><td>#108</td><td>entry</td><td>-</td><td>Queue CLI + schemas 0.2.0</td><td>CLI contract</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>queue_cli_rejects_unsupported_manifest_version_as_invalid_input</code></td><td>Unsupported manifest versions must be rejected as invalid input</td><td>Real Git fixture + manifest JSON</td><td>faultline-rs</td><td>CLI exit code</td><td>Unknown schema_version exits 4</td><td>#108</td><td>entry</td><td>-</td><td>Queue manifest schema 0.1.0</td><td>input validation</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>check_fingerprint_matches_python_merge_queue_adapter_contract</code></td><td>GitHub adapter-supplied observations must compute the same check fingerprint as Faultline</td><td>Fixed NamedCheck sample shared by Rust and Python tests</td><td>faultline-queue</td><td>Check fingerprint</td><td>Adapter and Rust produce <code>c1f87db69a7a4fff</code> for the sample shell check</td><td>#119</td><td>app</td><td>-</td><td>Queue report schema 0.2.0</td><td>evidence identity</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>cli_resume_force_and_fresh_control_probe_execution</code></td><td>Installed CLI must honor cached resume, –force, and –fresh</td><td>Real Git fixture with Python probe counter and CLI binary</td><td>faultline-rs</td><td>Analysis artifacts + probe counter</td><td>Warm resume adds 0 probes; –force invalidates/re-probes; –fresh deletes run and re-probes</td><td>#55, #107</td><td>entry</td><td>-</td><td>CLI contract</td><td>force/fresh modes</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>queue_search_uses_one_boundary_per_entry</code></td><td>Git ancestry introduces extra boundaries</td><td>Multi-commit PR under each strategy</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>Search sees one state per entry and charges prefix probes</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>prefix search</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>queue_does_not_substitute_a_different_failure_for_the_target</code></td><td>An earlier failure has a different cause</td><td>Two failing signatures</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>Only the target failure can establish attribution</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>failure signature</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>skipped_head_cannot_establish_non_reproduction</code></td><td>A skipped check hides uncertainty</td><td>Skip on the full head</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>A skipped head is incomplete</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>reproduction</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>verification_budget_exhaustion_produces_a_refusal</code></td><td>Verification consumes the last probe</td><td>Two checks and a tight limit</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>Refusal preserves the count and never reports recovery</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>verification budget</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>conflicting_supplied_observations_require_a_fresh_probe_in_either_order</code></td><td>Supplied pass and fail compete</td><td>Reversed CI observation pairs</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>Reject both and rerun the check regardless of input order</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>evidence reuse</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>queue_retries_are_real_executions_within_the_global_budget</code></td><td>A cached result masquerades as a retry</td><td>Counting CLI probe with retries</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>Each actual invocation consumes the global budget</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>retry accounting</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>standalone_plan_cannot_override_failed_queue_fidelity</code></td><td>An edited standalone plan appears to recover</td><td>Missing, wrong, tree-only and unreadable failed commits</td><td>faultline-qual</td><td>Queue JSON and probe count</td><td>No checks run until failed tree fidelity is established</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>verification</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>queue_cli_redacts_check_inputs_and_refusal_details</code></td><td>Check secrets leak into reports</td><td>Secret-shaped sentinels and opt-outs</td><td>faultline-rs</td><td>Queue JSON and probe count</td><td>Protect inputs by default and honor each opt-out independently</td><td>#122</td><td>entry</td><td>-</td><td>Queue contracts</td><td>serialization</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>queue_cli_rejects_inconsistent_reports_and_invalid_plans</code></td><td>A modified plan drops queue entries</td><td>Edited reports and standalone plans</td><td>faultline-rs</td><td>Queue JSON and probe count</td><td>Reject inconsistent wrappers and malformed partitions before probing</td><td>#122</td><td>entry</td><td>-</td><td>Queue contracts</td><td>plan validation</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>queue_cli_validates_manifests_before_running_probes</code></td><td>A passing queue bypasses input validation</td><td>Moving refs and invalid limits</td><td>faultline-rs</td><td>Queue JSON and probe count</td><td>Reject invalid manifests before any check runs</td><td>#122</td><td>entry</td><td>-</td><td>Queue contracts</td><td>manifest validation</td><td>P0</td><td>faultline-rs</td><td>no</td></tr>
+<tr><td><code>interaction_is_followed_by_a_residual_fault_search</code></td><td>A later independent fault masks recovery</td><td>Two interacting entries, a keeper and an independent failure</td><td>faultline-qual</td><td>Queue recovery report</td><td>Remove the pair as a set and diagnose the remaining failure</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>residual diagnosis</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>mixed_retry_classes_cannot_authorize_recovery</code></td><td>A majority conceals a failing retry</td><td>Real check fails once then passes</td><td>faultline-qual</td><td>Queue recovery report</td><td>A mixed batch is incomplete even at a low threshold</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>retry accounting</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
+<tr><td><code>evidence_used_only_during_verification_remains_traceable</code></td><td>Verification encounters new supplied evidence after diagnosis</td><td>Retained entry with a second check and both valid and stale observations</td><td>faultline-qual</td><td>Queue evidence records and accounting</td><td>Every reuse or rejection has a matching source or reason, including final checks</td><td>#122</td><td>app</td><td>-</td><td>Queue contracts</td><td>verification evidence</td><td>P0</td><td>faultline-queue</td><td>no</td></tr>
 </tbody>
 </table>
 </div>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="crate-map"><a class="header" href="#crate-map">Crate Map</a></h1>
-<p>Every workspace crate with its tier, direct dependencies, applicable verification techniques, and one-sentence responsibility.</p>
+<p>The <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/.github/release-0.1.0.json">0.1.0 release plan</a> includes 15 public
+packages. The three private members are <code>faultline-fixtures</code>, <code>faultline-qual</code>
+and <code>xtask</code>. The table lists responsibilities, principal dependencies and
+verification techniques.</p>
 <h2 id="overview"><a class="header" href="#overview">Overview</a></h2>
-<pre><code class="language-text">faultline-rs (entry: +reproduce, +diff-runs, +export-markdown, --retries, --stability-threshold, --markdown)
+<pre><code class="language-text">faultline-rs (history, reports, queue diagnosis and verification)
+    ├──► faultline-queue (queue orchestration, also uses faultline-app)
     ↓
 faultline-app (app: +flake retry loop, +capsule emit, +suspect surface wiring)
     ↓                         ↓
@@ -1948,7 +2186,10 @@ faultline-app (app: +flake retry loop, +capsule emit, +suspect surface wiring)
   └─ faultline-surface
       (+rank_suspect_surface, +SuspectEntry scoring)
 
-Testing: faultline-fixtures (+arb generators for new types)
+Shared helper: faultline-loader (report loading for faultline-rs and xtask)
+
+Testing: faultline-fixtures (+arb generators, linear queue fixtures, and real Git merge-queue PR fixtures)
+Testing: faultline-qual (operational qualification suite driving live localizations)
 Tooling: xtask (+smoke, +docs-check, +check-scenarios, +export-*)
 </code></pre>
 <h2 id="crate-table"><a class="header" href="#crate-table">Crate Table</a></h2>
@@ -1962,17 +2203,20 @@ Tooling: xtask (+smoke, +docs-check, +check-scenarios, +export-*)
 <tr><td><code>faultline-types</code></td><td>domain</td><td><code>faultline-codes</code>, <code>serde</code>, <code>serde_json</code>, <code>schemars</code>, <code>thiserror</code></td><td>property, unit, fuzz</td><td>Pure value objects (<code>CommitId</code>, <code>RevisionSequence</code>, <code>ProbeObservation</code>, <code>AnalysisReport</code>, <code>FlakePolicy</code>, <code>FlakeSignal</code>, <code>ReproductionCapsule</code>, <code>RunComparison</code>, <code>SuspectEntry</code>), error types, serialization contracts, <code>compare_runs</code> pure function, and <code>to_shell_script</code> capsule generation.</td></tr>
 <tr><td><code>faultline-localization</code></td><td>domain</td><td><code>faultline-codes</code>, <code>faultline-types</code></td><td>property, unit, mutation</td><td>Regression-window search engine — binary narrowing over a <code>RevisionSequence</code> using recorded observations, producing <code>FirstBad</code>, <code>SuspectWindow</code>, or <code>Inconclusive</code> outcomes. Supports flake-aware probing via <code>FlakePolicy</code> with confidence degradation for unstable observations.</td></tr>
 <tr><td><code>faultline-surface</code></td><td>domain</td><td><code>faultline-types</code></td><td>property, unit, mutation</td><td>Ranked suspect surface — groups changed files into subsystem buckets, assigns surface kinds, and ranks paths by investigation priority with execution-surface weighting, rename/delete scoring, and optional owner hints via <code>rank_suspect_surface</code>.</td></tr>
-<tr><td><code>faultline-ports</code></td><td>ports</td><td><code>faultline-types</code></td><td>—</td><td>Four outbound hexagonal port traits: <code>HistoryPort</code> (including <code>codeowners_for_paths</code> and <code>blame_frequency</code>), <code>CheckoutPort</code>, <code>ProbePort</code>, <code>RunStorePort</code>.</td></tr>
+<tr><td><code>faultline-ports</code></td><td>ports</td><td><code>faultline-types</code></td><td>—</td><td>Five outbound traits include <code>HistoryPort</code> (including <code>codeowners_for_paths</code> and <code>blame_frequency</code>), <code>CheckoutPort</code>, <code>ProbePort</code>, <code>RunStorePort</code> and <code>QueueIntegrationPort</code>.</td></tr>
 <tr><td><code>faultline-app</code></td><td>app</td><td><code>faultline-ports</code>, <code>faultline-localization</code>, <code>faultline-surface</code>, <code>faultline-types</code></td><td>property, integration, mutation</td><td>Use-case orchestration — wires port implementations, drives the localization loop with flake retry support, generates reproduction capsules, populates ranked suspect surface, and enforces policy (max probes, boundary validation).</td></tr>
-<tr><td><code>faultline-git</code></td><td>adapter</td><td><code>faultline-ports</code>, <code>faultline-types</code></td><td>property, BDD/unit, fuzz, mutation</td><td>Git CLI adapter — implements <code>HistoryPort</code> (including CODEOWNERS parsing and blame-frequency owner hints) and <code>CheckoutPort</code> by shelling out to the system <code>git</code> binary with disposable linked worktrees.</td></tr>
-<tr><td><code>faultline-probe-exec</code></td><td>adapter</td><td><code>faultline-ports</code>, <code>faultline-types</code>, <code>faultline-codes</code></td><td>property, BDD/unit, mutation</td><td>Process execution adapter — implements <code>ProbePort</code>, spawns the operator’s predicate command, captures output, enforces timeouts, classifies exit codes.</td></tr>
+<tr><td><code>faultline-git</code></td><td>adapter</td><td><code>faultline-ports</code>, <code>faultline-types</code></td><td>property, BDD/unit, fuzz, mutation</td><td>Git CLI adapter — implements <code>HistoryPort</code> (including CODEOWNERS parsing and blame-frequency owner hints), <code>CheckoutPort</code> and <code>QueueIntegrationPort</code> by shelling out to the system <code>git</code> binary with disposable linked worktrees.</td></tr>
+<tr><td><code>faultline-probe-exec</code></td><td>adapter</td><td><code>faultline-ports</code>, <code>faultline-types</code>, <code>faultline-codes</code></td><td>property, BDD/unit, mutation</td><td>Process execution adapter — implements <code>ProbePort</code>, spawns the operator’s predicate command, captures output, enforces timeouts, classifies exit codes. Linux with nonterminal stdin runs the probe in an owned process group and kills that group; <code>setsid</code> escapees are out of reach. Foreground execution (including Linux with terminal stdin) and other Unix targets signal only the direct child. Windows contains the probe in a kill-on-close Job Object (bounded <code>taskkill</code> fallback). All kill/wait paths are bounded and the post-exit drain shares one grace period across both streams.</td></tr>
 <tr><td><code>faultline-store</code></td><td>adapter</td><td><code>faultline-ports</code>, <code>faultline-types</code>, <code>faultline-codes</code></td><td>property, BDD/unit, fuzz, mutation</td><td>Filesystem-backed run persistence — implements <code>RunStorePort</code> with atomic writes, lock files, and per-commit probe log storage.</td></tr>
 <tr><td><code>faultline-render</code></td><td>adapter</td><td><code>faultline-types</code>, <code>faultline-codes</code></td><td>property, unit, golden, fuzz, mutation</td><td>JSON + HTML + Markdown artifact writers — produces <code>analysis.json</code>, self-contained <code>index.html</code>, and Markdown dossier from an <code>AnalysisReport</code>. Renders ranked suspect surface with owner hints in all output formats.</td></tr>
-<tr><td><code>faultline-rs</code></td><td>entry</td><td><code>faultline-app</code>, <code>faultline-git</code>, <code>faultline-probe-exec</code>, <code>faultline-store</code>, <code>faultline-render</code>, <code>faultline-types</code>, <code>faultline-codes</code>, <code>clap</code></td><td>property, unit, golden, fuzz, smoke</td><td>Operator-facing CLI — parses arguments (including <code>--retries</code>, <code>--stability-threshold</code>, <code>--markdown</code>), constructs adapters, invokes <code>FaultlineApp::localize</code>, renders artifacts, prints summary. Subcommands: <code>reproduce</code>, <code>diff-runs</code>, <code>export-markdown</code>.</td></tr>
-<tr><td><code>faultline-fixtures</code></td><td>testing</td><td><code>faultline-types</code></td><td>—</td><td>Fixture builders for BDD-style test scenarios — <code>RevisionSequenceBuilder</code> and <code>GitRepoBuilder</code> for constructing synthetic test data. Arbitrary generators for all new types (<code>SuspectEntry</code>, <code>FlakeSignal</code>, <code>FlakePolicy</code>, <code>ReproductionCapsule</code>, <code>RunComparison</code>).</td></tr>
+<tr><td><code>faultline-rs</code></td><td>entry</td><td><code>faultline-app</code>, <code>faultline-git</code>, <code>faultline-probe-exec</code>, <code>faultline-queue</code>, <code>faultline-store</code>, <code>faultline-render</code>, <code>faultline-loader</code>, <code>faultline-sarif</code>, <code>faultline-junit</code>, <code>faultline-types</code>, <code>faultline-codes</code>, <code>clap</code></td><td>property, unit, golden, fuzz, smoke</td><td>Operator-facing CLI - parses arguments (including <code>--retries</code>, <code>--stability-threshold</code>, <code>--markdown</code>), constructs adapters, runs history or queue searches, renders artifacts, prints summary. Includes <code>reproduce</code>, <code>diff-runs</code>, <code>export-markdown</code>, <code>inspect-run</code>, <code>bundle</code>, <code>queue diagnose</code> and <code>queue verify</code>.</td></tr>
+<tr><td><code>faultline-loader</code></td><td>adapter-helper</td><td><code>faultline-types</code>, <code>serde_json</code></td><td>property, unit</td><td>Shared report loading — resolves and validates <code>analysis.json</code>/<code>report.json</code> files for the CLI and xtask.</td></tr>
+<tr><td><code>faultline-fixtures</code></td><td>testing</td><td><code>faultline-types</code></td><td>—</td><td>Fixture builders for BDD-style test scenarios — <code>RevisionSequenceBuilder</code> and <code>GitRepoBuilder</code> for constructing synthetic test data. Arbitrary generators for all new types (<code>SuspectEntry</code>, <code>FlakeSignal</code>, <code>FlakePolicy</code>, <code>ReproductionCapsule</code>, <code>RunComparison</code>). Queue fixtures with known ground truth for operational qualification.</td></tr>
+<tr><td><code>faultline-qual</code></td><td>testing</td><td><code>faultline-app</code>, <code>faultline-git</code>, <code>faultline-probe-exec</code>, <code>faultline-store</code>, <code>faultline-types</code>, <code>faultline-codes</code>, <code>faultline-ports</code>, <code>faultline-fixtures</code>, <code>faultline-queue</code>, <code>faultline-localization</code></td><td>integration</td><td>Operational qualification suite — drives live <code>localize</code> runs against deterministic fixture queues and asserts verdicts, probe budgets, and timing. Private harness, never published.</td></tr>
+<tr><td><code>faultline-queue</code></td><td>app-helper</td><td><code>faultline-app</code>, <code>faultline-ports</code>, <code>faultline-types</code>, <code>faultline-codes</code>, <code>schemars</code>, <code>serde</code>, <code>serde_json</code></td><td>integration (via <code>faultline-qual</code> and CLI)</td><td>Merge-queue diagnosis, recovery-plan, and verification controller - validates reproduction fidelity and failure signatures, reuses identity-checked CI evidence with explicit accounting, evaluates baseline/head per check, localizes failing prefixes, isolates reconstructed changes, runs bounded delta debugging for interaction subsets, continues residual diagnosis for multiple faults, proposes recovery plans, and verifies reconstructed queues with stale-evidence and budget guards. Exposed by <code>faultline-rs queue</code> in 0.1.0.</td></tr>
 <tr><td><code>faultline-sarif</code></td><td>adapter</td><td><code>faultline-types</code>, <code>serde</code>, <code>serde_json</code></td><td>property, unit, golden, fuzz, mutation</td><td>SARIF v2.1.0 export adapter — converts an <code>AnalysisReport</code> (including suspect surface locations) into a SARIF document for GitHub Code Scanning and other SARIF-compatible tools.</td></tr>
 <tr><td><code>faultline-junit</code></td><td>adapter</td><td><code>faultline-types</code>, <code>quick-xml</code></td><td>property, unit, golden, fuzz, mutation</td><td>JUnit XML export adapter — converts an <code>AnalysisReport</code> (including suspect surface in system-out) into JUnit XML for CI dashboards.</td></tr>
-<tr><td><code>xtask</code></td><td>tooling</td><td><code>faultline-types</code>, <code>schemars</code>, <code>serde_json</code>, <code>clap</code>, <code>anyhow</code></td><td>unit</td><td>Repo operations binary — provides <code>cargo xtask</code> subcommands for CI, golden tests, schema generation, mutation testing, fuzzing, docs checking, release checks, scaffolding, smoke testing, scenario checking, and export commands (<code>export-markdown</code>, <code>export-sarif</code>, <code>export-junit</code>).</td></tr>
+<tr><td><code>xtask</code></td><td>tooling</td><td><code>faultline-types</code>, <code>faultline-loader</code>, <code>faultline-queue</code>, <code>faultline-render</code>, <code>faultline-sarif</code>, <code>faultline-junit</code>, <code>schemars</code>, <code>serde_json</code>, <code>clap</code>, <code>anyhow</code></td><td>unit</td><td>Repo operations binary — provides <code>cargo xtask</code> subcommands for CI, golden tests, schema generation, mutation testing, fuzzing, docs checking, release checks, scaffolding, smoke testing, scenario checking, and export commands (<code>export-markdown</code>, <code>export-sarif</code>, <code>export-junit</code>).</td></tr>
 </tbody>
 </table>
 </div>
@@ -1983,9 +2227,9 @@ Tooling: xtask (+smoke, +docs-check, +check-scenarios, +export-*)
 <li>Domain depends only on <code>faultline-codes</code> and <code>faultline-types</code></li>
 <li>No domain crate imports infrastructure</li>
 <li>Export adapters (<code>faultline-sarif</code>, <code>faultline-junit</code>) depend only on <code>faultline-types</code></li>
-<li><code>xtask</code> depends on <code>faultline-types</code> for schema generation</li>
+<li><code>xtask</code> uses <code>faultline-types</code> and <code>faultline-queue</code> for schema generation</li>
 </ul>
-<p>See also: <a href="../../architecture.html">Architecture</a>, <a href="../../verification-matrix.html">Verification Matrix</a></p>
+<p>See also: <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/architecture.md">Architecture</a>, <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/verification-matrix.md">Verification Matrix</a></p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="adr-0001-hexagonal-architecture-and-bounded-contexts"><a class="header" href="#adr-0001-hexagonal-architecture-and-bounded-contexts">ADR-0001: Hexagonal architecture and bounded contexts</a></h1>
 <h2 id="status"><a class="header" href="#status">Status</a></h2>

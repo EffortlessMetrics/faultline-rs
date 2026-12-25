@@ -101,6 +101,54 @@ fn wait_for_exit(cli: &mut FixtureCli, limit: Duration) -> io::Result<Option<Exi
     }
 }
 
+// A finite fixture lets this test reap every descendant even if cancellation regresses.
+const NESTED: &str = "sh -c 'sleep 2 & : > \"$READY\"; wait; : > \"$SURVIVED\"' & wait";
+
+fn assert_cancelled(mut command: Command) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ready = dir.path().join("ready");
+    let survived = dir.path().join("survived");
+    let stderr = dir.path().join("stderr");
+    command
+        .env("READY", &ready)
+        .env("SURVIVED", &survived)
+        .stdin(Stdio::null())
+        .stderr(Stdio::from(File::create(&stderr)?));
+    let mut cli = FixtureCli(command.spawn()?);
+    let started = Instant::now();
+    while !ready.exists() && started.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let was_ready = ready.exists();
+    let signal = if was_ready {
+        let pid = libc::pid_t::try_from(cli.0.id())?;
+        // SAFETY: Signal only the direct CLI child while its Child handle is
+        // still owned and unreaped. No process group or unrelated PID is targeted.
+        if unsafe { libc::kill(pid, libc::SIGINT) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    } else {
+        Ok(())
+    };
+    let status = wait_for_exit(&mut cli, Duration::from_secs(3))?;
+    drop(cli);
+    let reaped = reap_adopted_fixture_children()?;
+    signal?;
+    assert!(was_ready, "probe never reached its readiness marker");
+    assert!(
+        !survived.exists(),
+        "nested probe survived noninteractive SIGINT"
+    );
+    assert!(reaped > 0, "fixture should reap adopted descendants");
+    assert_eq!(status.and_then(|status| status.code()), Some(130));
+    let diagnostic = std::fs::read_to_string(stderr)?;
+    assert!(diagnostic.contains("probe cancelled"), "{diagnostic}");
+
+    Ok(())
+}
+
 #[test]
 fn linux_preserves_terminal_input_and_cancels_noninteractive_groups() -> anyhow::Result<()> {
     // SAFETY: Set adoption in this dedicated fixture executable, so it can
@@ -154,47 +202,52 @@ fn linux_preserves_terminal_input_and_cancels_noninteractive_groups() -> anyhow:
         command
     };
 
-    let ready = dir.path().join("ready");
-    let survived = dir.path().join("survived");
-    let stderr = dir.path().join("stderr");
-    let mut command =
-        command_for("sh -c 'sleep 2 & : > \"$READY\"; wait; : > \"$SURVIVED\"' & wait");
-    command
-        .env("READY", &ready)
-        .env("SURVIVED", &survived)
-        .stdin(Stdio::null())
-        .stderr(Stdio::from(File::create(&stderr)?));
-    let mut cli = FixtureCli(command.spawn()?);
-    let started = Instant::now();
-    while !ready.exists() && started.elapsed() < Duration::from_secs(2) {
-        thread::sleep(Duration::from_millis(5));
-    }
-    let was_ready = ready.exists();
-    let signal = if was_ready {
-        let pid = libc::pid_t::try_from(cli.0.id())?;
-        // SAFETY: Signal only the direct CLI child while its Child handle is
-        // still owned and unreaped. No process group or unrelated PID is targeted.
-        if unsafe { libc::kill(pid, libc::SIGINT) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    } else {
-        Ok(())
+    assert_cancelled(command_for(NESTED))?;
+
+    // Queue commands also run probes in a separate Linux process group. Verify an
+    // actual CLI-generated plan and interrupt each command while a probe is live.
+    let manifest = dir.path().join("manifest.json");
+    let plan = dir.path().join("report.json");
+    let cancelled = dir.path().join("cancelled.json");
+    let request = serde_json::json!({
+        "schema_version": faultline_queue::QUEUE_REQUEST_SCHEMA_VERSION,
+        "repo_root": repo.dir.path(),
+        "base": good,
+        "entries": [{"id":"bad", "head":bad}],
+        "expected_failed_commit": bad,
+        "checks": [{"id":"ci","probe":{"Shell":{
+            "shell":"PosixSh", "kind":"Test", "timeout_seconds":10,
+            "script":format!("if [ -n \"$READY\" ]; then {NESTED}; fi\ngrep -qx good predicate.txt")
+        }}}],
+        "policy": faultline_queue::QueueDiagnosisPolicy::default(),
+    });
+    std::fs::write(&manifest, serde_json::to_vec(&request)?)?;
+    let queue = |action: &str, output: &std::path::Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_faultline-rs"));
+        command
+            .args(["queue", action, "--manifest"])
+            .arg(&manifest)
+            .arg("--output")
+            .arg(output)
+            .env_remove("READY")
+            .stdout(Stdio::null());
+        command
     };
-    let status = wait_for_exit(&mut cli, Duration::from_secs(3))?;
-    drop(cli);
-    let reaped = reap_adopted_fixture_children()?;
-    signal?;
-    assert!(was_ready, "probe never reached its readiness marker");
-    assert!(
-        !survived.exists(),
-        "nested probe survived noninteractive SIGINT"
-    );
-    assert!(reaped > 0, "fixture should reap adopted descendants");
-    assert_eq!(status.and_then(|status| status.code()), Some(130));
-    let diagnostic = std::fs::read_to_string(stderr)?;
-    assert!(diagnostic.contains("probe cancelled"), "{diagnostic}");
+    let result = queue("diagnose", &plan).output()?;
+    assert!(result.status.success(), "{result:?}");
+    for action in ["diagnose", "verify"] {
+        let mut command = queue(action, &cancelled);
+        if action == "verify" {
+            command.arg("--plan").arg(&plan);
+        }
+        assert_cancelled(command)?;
+        assert!(!cancelled.exists(), "interrupted {action} wrote a report");
+        let scratch = repo.dir.path().join(".faultline/scratch");
+        assert!(
+            std::fs::read_dir(scratch)?.next().is_none(),
+            "{action} left a checkout"
+        );
+    }
 
     let received = dir.path().join("received");
     let (mut master, slave) = terminal()?;

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4e215114.js";
+            window.path_to_searchindex_js = "../searchindex-36650812.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba5fd36.js"></script>
+        <script src="../toc-aa650822.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -190,7 +190,7 @@
 <p><strong>When to use:</strong> Whenever you add, remove, or rename a test. The scenario index (<code>docs/scenarios/scenario_index.md</code>) and behavior map (<code>docs/scenarios/behavior_map.md</code>) must stay in sync with the actual test suite. CI enforces this via the scenario atlas consistency check.</p>
 <p><strong>Example:</strong> The property test <code>prop_exit_code_classification</code> in <code>faultline-probe-exec</code> is listed in the scenario index with its generator (<code>arb exit_code × timed_out</code>), the crate it exercises, and the requirement it validates (Req 2.3–2.6).</p>
 <p><strong>Anti-example:</strong> Adding a new property test to <code>faultline-localization</code> without creating a corresponding entry in the scenario index. The CI check will catch this and fail with <code>"contract broken: scenario atlas"</code>.</p>
-<p><strong>Related ADRs:</strong> <a href="../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> See <a href="../scenarios/scenario_index.html">Scenario Index</a></p>
 <hr>
 <h2 id="3-artifact-first-boundary"><a class="header" href="#3-artifact-first-boundary">3. Artifact-First Boundary</a></h2>
@@ -206,7 +206,7 @@
 <p><strong>When to use:</strong> When modifying localization logic, outcome classification, exit code mapping, artifact serialization, or any domain invariant. The verification matrix (<code>docs/verification-matrix.md</code>) specifies which techniques apply to each crate.</p>
 <p><strong>Example:</strong> Adding a new <code>AmbiguityReason</code> variant requires updating the property test <code>prop_ambiguous_observations_yield_suspect_window</code> to cover the new reason, and updating golden snapshots if the HTML rendering changes.</p>
 <p><strong>Anti-example:</strong> Changing the confidence scoring formula in <code>faultline-localization</code> without updating or adding a property test that validates the new behavior. The mutation testing budget for <code>faultline-localization</code> is specifically designed to catch this.</p>
-<p><strong>Related ADRs:</strong> <a href="../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> <code>prop_suspect_window_confidence_cap</code>, <code>prop_first_bad_requires_direct_evidence</code></p>
 <hr>
 <h2 id="5-replayable-run-memory"><a class="header" href="#5-replayable-run-memory">5. Replayable Run Memory</a></h2>
@@ -214,7 +214,7 @@
 <p><strong>When to use:</strong> When modifying the run store, observation persistence, or the localization loop’s caching behavior. The store uses atomic writes and lock files to prevent corruption.</p>
 <p><strong>Example:</strong> <code>faultline-store</code> persists observations to <code>{run_dir}/observations.json</code> using atomic writes (write to <code>.tmp</code>, then rename). When a run is resumed, cached observations are loaded and the localization loop skips already-probed commits. The <code>integration_cached_resume_skips_cached_commits</code> test validates this behavior.</p>
 <p><strong>Anti-example:</strong> Writing observations directly to the final path without atomic rename — a crash mid-write would leave a corrupted file that breaks resume.</p>
-<p><strong>Related ADRs:</strong> <a href="../adr/0002-git-cli-and-disposable-checkouts.html">ADR-0002: Git CLI and Disposable Checkouts</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0002-git-cli-and-disposable-checkouts.md">ADR-0002: Git CLI and Disposable Checkouts</a>
 <strong>Related Scenarios:</strong> <code>prepare_run_creates_directory_and_request_json</code>, <code>save_and_load_single_observation</code>, <code>integration_cached_resume_skips_cached_commits</code></p>
 <hr>
 <h2 id="6-operator-dossier"><a class="header" href="#6-operator-dossier">6. Operator Dossier</a></h2>
@@ -222,7 +222,7 @@
 <p><strong>When to use:</strong> When modifying CLI output formatting, HTML rendering, or adding new diagnostic information to the report. The operator should never need to re-run faultline to understand what happened.</p>
 <p><strong>Example:</strong> The HTML report includes outcome-specific CSS classes (<code>outcome-firstbad</code>, <code>outcome-suspect</code>, <code>outcome-inconclusive</code>), ambiguity reason badges, a temporal observation timeline sorted by <code>sequence_index</code>, and a separate execution surfaces section highlighting CI workflows and build scripts.</p>
 <p><strong>Anti-example:</strong> Rendering the observation timeline in commit-hash alphabetical order instead of probe sequence order — the operator needs to see the temporal flow of the investigation.</p>
-<p><strong>Related ADRs:</strong> <a href="../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> <code>prop_html_contains_required_data</code>, <code>prop_html_temporal_observation_order</code>, <code>prop_operator_code_exit_code_mapping</code></p>
 <hr>
 <h2 id="7-human-review-gate-after-failing-property"><a class="header" href="#7-human-review-gate-after-failing-property">7. Human Review Gate After Failing Property</a></h2>
@@ -230,21 +230,21 @@
 <p><strong>When to use:</strong> In CI configuration and the human review process. Property test failures in CI produce actionable messages identifying which contract was broken and linking to remediation documentation. Golden test failures require explicit <code>cargo insta review</code> acceptance.</p>
 <p><strong>Example:</strong> When <code>prop_binary_narrowing_selects_valid_midpoint</code> fails, CI reports the counterexample (the sequence size and observation pattern that triggered the failure) and links to <code>TESTING.md</code> for remediation steps. A maintainer must review the counterexample and either fix the code or update the property.</p>
 <p><strong>Anti-example:</strong> Configuring CI to ignore property test failures or automatically accepting golden snapshot changes without human review.</p>
-<p><strong>Related ADRs:</strong> <a href="../adr/0003-honest-localization-outcomes.html">ADR-0003: Honest Localization Outcomes</a>
+<p><strong>Related ADRs:</strong> <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/adr/0003-honest-localization-outcomes.md">ADR-0003: Honest Localization Outcomes</a>
 <strong>Related Scenarios:</strong> <code>prop_schema_drift_detection</code>, all <code>proptest!</code> blocks in the workspace</p>
 <hr>
 <h2 id="8-mutation-on-diff"><a class="header" href="#8-mutation-on-diff">8. Mutation-On-Diff</a></h2>
 <p><strong>Definition:</strong> Mutation testing is applied to the domain crates most critical to correctness — <code>faultline-localization</code> (narrowing + outcome logic) and <code>faultline-app</code> (orchestration loop) — to ensure that the test suite catches meaningful code changes.</p>
 <p><strong>When to use:</strong> When modifying core narrowing logic, outcome classification, or the orchestration loop. Run <code>cargo xtask mutants</code> to verify that surviving mutants are intentional (equivalent mutants) rather than gaps in test coverage.</p>
 <p><strong>Example:</strong> <code>cargo xtask mutants</code> invokes <code>cargo-mutants</code> targeting <code>faultline-localization</code>’s core narrowing and outcome logic. Surviving mutants are reviewed to determine if they represent equivalent mutations or missing test coverage.</p>
-<p><strong>Anti-example:</strong> Running mutation testing on adapter crates like <code>faultline-git</code> where the test suite depends on external state (real Git repos) — mutation testing is most valuable on pure domain logic.</p>
+<p><strong>Anti-example:</strong> Adding mutation testing to a crate without first ensuring it has adequate property and unit test coverage — mutation testing is most valuable when the test suite is already comprehensive enough to catch meaningful mutants.</p>
 <p><strong>Related ADRs:</strong> <a href="../adr/0001-hexagonal-architecture.html">ADR-0001: Hexagonal Architecture</a>
 <strong>Related Scenarios:</strong> <code>prop_monotonic_window_narrowing</code>, <code>prop_probe_count_respects_max_probes</code></p>
 <hr>
 <h2 id="9-golden-artifact-contract"><a class="header" href="#9-golden-artifact-contract">9. Golden Artifact Contract</a></h2>
 <p><strong>Definition:</strong> Key artifacts (JSON report, HTML report, CLI help text) are snapshot-tested via <code>insta</code> so that any change to their structure or content requires explicit human review and acceptance.</p>
 <p><strong>When to use:</strong> When modifying <code>AnalysisReport</code> serialization, HTML rendering, or CLI flag definitions. Run <code>cargo insta test</code> to detect changes, then <code>cargo insta review</code> to accept or reject them.</p>
-<p><strong>Example:</strong> The <code>golden_analysis_json</code> test in <code>faultline-render</code> snapshots the JSON output of a canonical fixture report. The <code>golden_cli_help</code> test in <code>faultline-cli</code> snapshots the <code>--help</code> text. When these change, CI fails with instructions to run <code>cargo insta review</code>.</p>
+<p><strong>Example:</strong> The <code>golden_analysis_json</code> test in <code>faultline-render</code> snapshots the JSON output of a canonical fixture report. The <code>golden_cli_help</code> test in <code>faultline-rs</code> snapshots the <code>--help</code> text. When these change, CI fails with instructions to run <code>cargo insta review</code>.</p>
 <p><strong>Anti-example:</strong> Deleting or regenerating golden snapshots without reviewing the diff — this defeats the purpose of the contract.</p>
 <p><strong>Related ADRs:</strong> <a href="../adr/0001-hexagonal-architecture.html">ADR-0001: Hexagonal Architecture</a>
 <strong>Related Scenarios:</strong> <code>golden_analysis_json</code>, <code>golden_index_html</code>, <code>golden_cli_help</code></p>
@@ -296,7 +296,7 @@
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../../../scenarios/scenario_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../scenarios/scenario_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -310,7 +310,7 @@
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../../../scenarios/scenario_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../scenarios/scenario_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

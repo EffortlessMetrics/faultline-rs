@@ -232,13 +232,13 @@ def registry_version(name, version):
                                      headers={"User-Agent": "faultline-rs-release (" + REPOSITORY + ")"})
     try:
         with open_url(request) as response:
-            result = json.load(response)["version"]
+            result = json.load(response, object_pairs_hook=unique_object)["version"]
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
         raise
     assert result["crate"] == name and result["num"] == version
-    assert result["repository"] == REPOSITORY and not result["yanked"], name
+    assert result["repository"] == REPOSITORY and result["yanked"] is False, name
     return result
 
 
@@ -414,7 +414,7 @@ def read_receipts(root):
     return receipt
 
 
-def preflight(root, require_all=False):
+def preflight(root, require_all=False, *, record=False):
     plan = load_plan(root)
     anchors_published = set(plan["published"])
     receipt = read_receipts(root)
@@ -430,6 +430,13 @@ def preflight(root, require_all=False):
             statuses[name] = True
         print("Verified existing" if statuses[name] else "Verified absent", name, item["version"])
         time.sleep(1)
+    if record:
+        # Carry positive observations across the credential-free and upload
+        # steps. This file belongs to this job's isolated package directory.
+        package = root / "target/package"
+        snapshot = {"receipt_sha256": sha256((package / "release-receipts.json").read_bytes()),
+                    "statuses": statuses}
+        (package / "registry-preflight.json").write_text(json.dumps(snapshot) + "\n")
     return statuses
 
 
@@ -479,7 +486,15 @@ def publish(root):
     assert validate_selection(root, os.environ)["publish"] == "true"
     plan = load_plan(root)
     receipt = read_receipts(root)
-    preflight(root)
+    package = root / "target/package"
+    snapshot = json.loads((package / "registry-preflight.json").read_text(), object_pairs_hook=unique_object)
+    assert snapshot["receipt_sha256"] == sha256((package / "release-receipts.json").read_bytes()), "registry preflight receipt mismatch"
+    previous = snapshot["statuses"]
+    statuses = preflight(root)
+    assert isinstance(previous, dict) and set(previous) == set(statuses), "registry preflight inventory mismatch"
+    for name, was_present in previous.items():
+        assert type(was_present) is bool
+        assert not was_present or statuses[name], ("previously verified registry version disappeared", name)
     public = public_environment()
     last_upload = None
     for item in receipt["packages"]:
@@ -489,6 +504,7 @@ def publish(root):
             assert existing["checksum"] == item["sha256"], ("occupied registry checksum mismatch", name)
             print("Already published with exact qualified checksum", name)
             continue
+        assert not statuses[name], ("previously verified registry version disappeared", name)
         if last_upload is not None:
             time.sleep(max(0, plan["minimum_publish_interval_seconds"] - (time.monotonic() - last_upload)))
         args = ["publish", "--no-verify", "--registry", "crates-io", "--locked", "--jobs", "1", "-p", name]
@@ -532,7 +548,7 @@ def main():
     elif command == "inspect":
         inspect_archives(root, os.environ["RELEASE_SOURCE_SHA"])
     elif command == "preflight":
-        preflight(root)
+        preflight(root, record=True)
     elif command == "publish":
         publish(root)
     elif command == "verify":

@@ -8,11 +8,14 @@ extern "C" fn on_sigint(_: libc::c_int) {
     CANCELLED.store(true, Ordering::Relaxed);
 }
 
-/// Install the CLI's handler only while localization owns a cancellable probe.
+/// Install the CLI's handler only while an investigation owns a cancellable probe.
 pub(super) struct Interrupt(libc::sigaction);
 
 impl Interrupt {
-    pub(super) fn install() -> io::Result<Self> {
+    pub(super) fn for_probe() -> io::Result<Option<Self>> {
+        if !faultline_probe_exec::ExecProbeAdapter::uses_owned_process_group() {
+            return Ok(None);
+        }
         CANCELLED.store(false, Ordering::Relaxed);
         // SAFETY: Zero is valid for the POSIX action fields on Linux. The kernel
         // initializes the saved action when sigaction succeeds.
@@ -25,15 +28,11 @@ impl Interrupt {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: Successful sigaction initialized the previous action.
-        Ok(Self(unsafe { previous.assume_init() }))
+        Ok(Some(Self(unsafe { previous.assume_init() })))
     }
 
     pub(super) fn flag(&self) -> &'static AtomicBool {
         &CANCELLED
-    }
-
-    pub(super) fn received(&self) -> bool {
-        self.flag().load(Ordering::Relaxed)
     }
 }
 
@@ -43,4 +42,20 @@ impl Drop for Interrupt {
         // output is optional and is not needed when restoring.
         let _restored = unsafe { libc::sigaction(libc::SIGINT, &self.0, std::ptr::null_mut()) };
     }
+}
+
+/// Restore the prior handler before reporting an interruption or rendering a result.
+pub(super) fn finish<T>(
+    interrupt: Option<Interrupt>,
+    result: &faultline_types::Result<T>,
+) -> Option<i32> {
+    drop(interrupt?);
+    if !CANCELLED.load(Ordering::Relaxed) {
+        return None;
+    }
+    match result {
+        Ok(_) => eprintln!("faultline-rs: interrupted"),
+        Err(err) => eprintln!("faultline-rs: interrupted: {err}"),
+    }
+    Some(128 + libc::SIGINT)
 }

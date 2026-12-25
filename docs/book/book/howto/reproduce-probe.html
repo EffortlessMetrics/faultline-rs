@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-36650812.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba5fd36.js"></script>
+        <script src="../toc-aa650822.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -174,60 +174,34 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="how-to-use-the-reproduce-subcommand"><a class="header" href="#how-to-use-the-reproduce-subcommand">How to Use the Reproduce Subcommand</a></h1>
-<p>This guide explains how to use <code>faultline-rs reproduce</code> to re-run a specific probe from a completed faultline run.</p>
-<h2 id="when-to-use-reproduce"><a class="header" href="#when-to-use-reproduce">When to use reproduce</a></h2>
-<p>Use the reproduce subcommand when:</p>
-<ul>
-<li>You want to manually verify a result at a specific commit</li>
-<li>You need to debug why a predicate passed or failed at a boundary commit</li>
-<li>You want to share exact reproduction steps with a colleague</li>
-</ul>
-<h2 id="step-1-run-faultline-and-note-the-output-directory"><a class="header" href="#step-1-run-faultline-and-note-the-output-directory">Step 1: Run faultline and note the output directory</a></h2>
-<pre><code class="language-bash">faultline-rs --repo . --good v1.0 --bad main \
-  --cmd "cargo test" --output-dir regression-report
+                        <h1 id="inspect-a-recorded-probe"><a class="header" href="#inspect-a-recorded-probe">Inspect a recorded probe</a></h1>
+<p>A completed history search can include reproduction capsules in its report.
+The <code>reproduce</code> command prints details or a script for a recorded commit.
+It does not check out a revision or run the command.</p>
+<h2 id="inspect-the-boundary"><a class="header" href="#inspect-the-boundary">Inspect the boundary</a></h2>
+<p>Use the output directory from your investigation. For example, if <code>cargo test</code>
+passes at <code>v1.0</code> and fails at <code>main</code>, run</p>
+<pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test" --output-dir regression-report
+faultline-rs reproduce --run-dir regression-report
 </code></pre>
-<h2 id="step-2-reproduce-the-boundary-commits"><a class="header" href="#step-2-reproduce-the-boundary-commits">Step 2: Reproduce the boundary commits</a></h2>
-<p>By default, <code>reproduce</code> targets the boundary commits (the last-good and first-bad):</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report
+<p>The summary includes the commit, timeout, working directory and predicate.
+Without <code>--commit</code> the CLI selects the recorded boundaries when available.
+For an inconclusive result with no boundary it prints all available capsules.</p>
+<h2 id="select-a-single-recorded-commit"><a class="header" href="#select-a-single-recorded-commit">Select a single recorded commit</a></h2>
+<p>Copy the full commit ID from the report or summary into <code>COMMIT</code>. An
+abbreviated hash or branch name will not match the stored ID.</p>
+<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit "$COMMIT"
+faultline-rs reproduce --run-dir regression-report --commit "$COMMIT" --shell &gt; repro.sh
 </code></pre>
-<p>This checks out the boundary commit, sets the environment, and runs the predicate.</p>
-<h2 id="step-3-reproduce-a-specific-commit"><a class="header" href="#step-3-reproduce-a-specific-commit">Step 3: Reproduce a specific commit</a></h2>
-<p>To reproduce the probe for a specific commit:</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234
-</code></pre>
-<h2 id="step-4-generate-a-shell-script-instead"><a class="header" href="#step-4-generate-a-shell-script-instead">Step 4: Generate a shell script instead</a></h2>
-<p>Use <code>--shell</code> to emit a POSIX shell script to stdout instead of executing the probe:</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell
-</code></pre>
-<p>The script includes:</p>
-<ul>
-<li><code>cd</code> to the working directory</li>
-<li><code>git checkout</code> of the target commit</li>
-<li>Environment variable exports</li>
-<li>The predicate command with timeout</li>
-</ul>
-<p>You can save this script, share it, or modify it for debugging:</p>
-<pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell &gt; repro.sh
-chmod +x repro.sh
-./repro.sh
-</code></pre>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<p>Each faultline run generates a <code>ReproductionCapsule</code> for every probed commit. The capsule captures:</p>
-<ul>
-<li>The exact commit SHA</li>
-<li>The predicate command (program or shell command)</li>
-<li>Environment variables</li>
-<li>Working directory</li>
-<li>Timeout in seconds</li>
-</ul>
-<p>The <code>reproduce</code> subcommand reads the report from the run directory, finds the capsule for the requested commit, and either executes it or emits it as a script.</p>
-<h2 id="notes"><a class="header" href="#notes">Notes</a></h2>
-<ul>
-<li>If no <code>--commit</code> is specified, faultline reproduces the boundary commits by default.</li>
-<li>Shell-special characters in predicate arguments and environment values are escaped in the generated script.</li>
-<li>The run directory must contain a valid <code>analysis.json</code> report.</li>
-</ul>
+<p>Inspect the generated script before using it. It can change the checked-out
+revision and execute project code. Check its paths, shell assumptions and
+environment on a disposable checkout. A temporary worktree may already have
+been removed. Restore needed redacted values privately. Inspect the summary
+and script for sensitive text before sharing either one.</p>
+<p>The loader accepts <code>report.json</code> and <code>analysis.json</code>, preferring the local
+full-fidelity report if both are present. An absent capsule produces an error.
+See <a href="../reference/artifact-schema.html">artifact contracts</a> and
+<a href="../reference/cli-flags.html#run-mode-flags">run modes</a> for rerunning checks.</p>
 
                     </main>
 

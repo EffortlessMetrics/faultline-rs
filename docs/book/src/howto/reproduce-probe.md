@@ -1,74 +1,40 @@
-# How to Use the Reproduce Subcommand
+# Inspect a recorded probe
 
-This guide explains how to use `faultline-rs reproduce` to re-run a specific probe from a completed faultline run.
+A completed history search can include reproduction capsules in its report.
+The `reproduce` command prints details or a script for a recorded commit.
+It does not check out a revision or run the command.
 
-## When to use reproduce
+## Inspect the boundary
 
-Use the reproduce subcommand when:
-- You want to manually verify a result at a specific commit
-- You need to debug why a predicate passed or failed at a boundary commit
-- You want to share exact reproduction steps with a colleague
-
-## Step 1: Run faultline and note the output directory
+Use the output directory from your investigation. For example, if `cargo test`
+passes at `v1.0` and fails at `main`, run
 
 ```bash
-faultline-rs --repo . --good v1.0 --bad main \
-  --cmd "cargo test" --output-dir regression-report
-```
-
-## Step 2: Reproduce the boundary commits
-
-By default, `reproduce` targets the boundary commits (the last-good and first-bad):
-
-```bash
+faultline-rs --good v1.0 --bad main --cmd "cargo test" --output-dir regression-report
 faultline-rs reproduce --run-dir regression-report
 ```
 
-This checks out the boundary commit, sets the environment, and runs the predicate.
+The summary includes the commit, timeout, working directory and predicate.
+Without `--commit` the CLI selects the recorded boundaries when available.
+For an inconclusive result with no boundary it prints all available capsules.
 
-## Step 3: Reproduce a specific commit
+## Select a single recorded commit
 
-To reproduce the probe for a specific commit:
-
-```bash
-faultline-rs reproduce --run-dir regression-report --commit abc1234
-```
-
-## Step 4: Generate a shell script instead
-
-Use `--shell` to emit a POSIX shell script to stdout instead of executing the probe:
+Copy the full commit ID from the report or summary into `COMMIT`. An
+abbreviated hash or branch name will not match the stored ID.
 
 ```bash
-faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell
+faultline-rs reproduce --run-dir regression-report --commit "$COMMIT"
+faultline-rs reproduce --run-dir regression-report --commit "$COMMIT" --shell > repro.sh
 ```
 
-The script includes:
-- `cd` to the working directory
-- `git checkout` of the target commit
-- Environment variable exports
-- The predicate command with timeout
+Inspect the generated script before using it. It can change the checked-out
+revision and execute project code. Check its paths, shell assumptions and
+environment on a disposable checkout. A temporary worktree may already have
+been removed. Restore needed redacted values privately. Inspect the summary
+and script for sensitive text before sharing either one.
 
-You can save this script, share it, or modify it for debugging:
-
-```bash
-faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell > repro.sh
-chmod +x repro.sh
-./repro.sh
-```
-
-## How it works
-
-Each faultline run generates a `ReproductionCapsule` for every probed commit. The capsule captures:
-- The exact commit SHA
-- The predicate command (program or shell command)
-- Environment variables
-- Working directory
-- Timeout in seconds
-
-The `reproduce` subcommand reads the report from the run directory, finds the capsule for the requested commit, and either executes it or emits it as a script.
-
-## Notes
-
-- If no `--commit` is specified, faultline reproduces the boundary commits by default.
-- Shell-special characters in predicate arguments and environment values are escaped in the generated script.
-- The run directory must contain a valid `analysis.json` report.
+The loader accepts `report.json` and `analysis.json`, preferring the local
+full-fidelity report if both are present. An absent capsule produces an error.
+See [artifact contracts](../reference/artifact-schema.md) and
+[run modes](../reference/cli-flags.md#run-mode-flags) for rerunning checks.

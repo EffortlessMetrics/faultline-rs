@@ -1,22 +1,31 @@
 # Build faultline-rs from source
 
-Use this path when the crates.io release is not yet available or you need the
-current repository changes.
+Use this path to test a checkout. To use the exact 0.1.0 registry package, see
+[Get started](README.md#get-started) and check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/122).
 
 You need Git and Rust 1.93 or newer. See [rustup](https://rustup.rs/) if Rust is
-not installed.
+not installed. For queues, check that `git merge-tree -h` lists `--write-tree`.
+Use a complete clone with the baseline, every entry head and the failed commit
+available locally.
 
 ## Build and start
 
 ```bash
 git clone https://github.com/EffortlessMetrics/faultline-rs.git
 cd faultline-rs
-cargo build --release -p faultline-rs
+cargo build --locked --release -p faultline-rs
+target/release/faultline-rs --version
+target/release/faultline-rs queue --help
 ```
 
-Run `target/release/faultline-rs --help` (`faultline-rs.exe` on Windows).
-Then follow the [first-run guide](docs/book/src/tutorials/first-run.md) in the
-repository you want to investigate.
+The clone starts on the default branch. For a release rebuild, check out the
+verified `faultline-rs-v0.1.0` tag before building once it is available. Release
+CI uses Rust 1.93.1. Use `target/release/faultline-rs.exe` on Windows.
+
+Use the absolute path to that binary when following the
+[first-run guide](docs/book/src/tutorials/first-run.md) or the
+[local queue example](docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository)
+outside this checkout. This avoids accidentally testing another installation.
 
 ## Codex Cloud setup
 

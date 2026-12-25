@@ -16,6 +16,28 @@ Status vocabulary (a scenario advances only when its evidence does):
 "Qualified" never means "works on every topology"; each row states the
 topology it covers and its known limits.
 
+## 0.1.0 release checks
+
+The [release record](https://github.com/EffortlessMetrics/faultline-rs/issues/122)
+tracks exact revisions, platforms, archives and registry evidence. Historical
+platform results below do not establish a new build's platform coverage.
+
+On 2026-12-25, Rust 1.93.1 ran the six-package matrix against candidate
+[`82d1bdf`](https://github.com/EffortlessMetrics/faultline-rs/commit/82d1bdfe017ac7a342d9904b654ae40ab3ba92d1).
+[Native Windows](https://github.com/EffortlessMetrics/faultline-rs/actions/runs/51796278384/job/160128942359)
+passed 191 tests and [Linux under WSL2](https://github.com/EffortlessMetrics/faultline-rs/actions/runs/51796278384/job/160128941937)
+passed 196. Each platform skipped one fixture documentation example.
+The SIGINT test runs only on Linux.
+
+| Scenario | Status | Test or entry point | Evidence required |
+|----------|--------|---------------------|-------------------|
+| Ordered prefix and residual attribution | verified | `queue_contract.rs`, `queue_recovery.rs` | One boundary per PR under all three strategies. A different failure cannot implicate an earlier PR. |
+| Uncertain, conflicting or exhausted evidence | verified | `queue_contract.rs` | Skipped head remains incomplete. Conflicting CI results require a fresh check. Each retry consumes the global budget. |
+| Refusal and stale plan | verified | `queue_cli.rs`, [two-entry example](merge-queue-recovery.md#try-it-in-a-temporary-repository) | A verified reconstruction exits 0. A stale generation or failed fidelity exits 1. Invalid schemas or partitions exit 4 before checks. |
+| Report redaction | verified | `queue_cli.rs`, `loading_e2e.rs` | Environment and output opt-outs are independent. |
+| Linux cancellation | verified on WSL2 | `interrupt.rs` | Noninteractive SIGINT exits 130 and leaves no probe or linked checkout. |
+| Exact install | release gate | [Registry verification](../../RELEASE.md#verify-the-published-cli) | Match 15 checksums, install the exact version outside the checkout and repeat positive and negative controls. |
+
 ## Diagnostic correctness
 
 | Scenario | Topology | Status | Evidence | Limits / notes |
@@ -74,7 +96,7 @@ topology it covers and its known limits.
 | Synthetic merge-queue heads | integrated (#108) | `GitAdapter` implements `QueueIntegrationPort` via deterministic `merge-tree` + `commit-tree` cumulative states |
 | Queue composition changing during recovery | integrated (#108) | `queue_recovery.rs::stale_evidence_and_unverified_policy_refuse_recovery` returns `StaleEvidence` when the fingerprint changes |
 | Reference merge-queue recovery loop | integrated (#108) | `queue_recovery.rs::single_bad_pr_recovers_with_verified_reconstructed_queue`, `two_independent_bad_prs_are_both_isolated_and_recovered`, `interaction_between_individually_passing_prs_is_identified`: diagnosis artifact + recovery plan + verified reconstructed queue; 8 predicate executions (single bad PR), 14 (two bad PRs) vs 20 naive sequential |
-| Externally callable queue CLI and versioned contracts | integrated (#118) | `queue_cli.rs::queue_cli_diagnoses_verifies_and_detects_stale_generation`, `queue_cli_rejects_unsupported_manifest_version_as_invalid_input`; JSON Schemas `queue-diagnosis-request` `0.1.0`, `queue-recovery-report`/`queue-recovery-verification` `0.2.0` | `queue diagnose` / `queue verify`; stale generation exits `1`/`3` without acting |
+| Externally callable queue CLI and versioned contracts | integrated (#118) | `queue_cli.rs::queue_cli_diagnoses_verifies_and_detects_stale_generation`, `queue_cli_rejects_unsupported_manifest_version_as_invalid_input`; JSON Schemas `queue-diagnosis-request` `0.1.0`, `queue-recovery-report`/`queue-recovery-verification` `0.2.0` | `queue diagnose` / `queue verify`; stale generation exits `1` without acting |
 | Reproduction fidelity and failure-mechanism equivalence | integrated (#118) | `queue_contract.rs::fidelity_mismatch_and_missing_expected_commit_refuse_attribution`, `not_reproduced_is_distinct_from_transient_or_recovered`, `mismatched_failure_signature_is_mechanism_unverified`, `tree_equivalent_failed_merge_group_commit_is_recognized_without_claiming_commit_equality` | Tree fidelity against actual failed commit, `not_reproduced` distinct from transient, signature mismatch refused |
 | Supplied evidence identity and invalidation | integrated (#118) | `queue_contract.rs::supplied_observations_reuse_after_identity_validation_and_invalidation` | Repository/env/check/tree/commit mismatches rejected and recorded; accepted endpoints reduce executions |
 | Merge/squash/rebase queue representations | integrated (#118) | `faultline-git::merge_queue_integration_tests::integration_strategies_share_trees_but_preserve_topology` | Trees equivalent; merge commits keep two parents; rebase keeps multi-commit PR linear history |
@@ -98,9 +120,8 @@ topology it covers and its known limits.
 Windows (PowerShell) and Linux (WSL), from the repository root:
 
 ```powershell
-cargo test -p faultline-qual
-cargo test -p faultline-probe-exec
-cargo test -p faultline-fixtures
+cargo test --locked -p faultline-qual -p faultline-queue -p faultline-git
+cargo test --locked -p faultline-probe-exec -p faultline-fixtures -p faultline-rs
 ```
 
 The harness counts actual `ProbePort::run` calls, so a scenario that stops

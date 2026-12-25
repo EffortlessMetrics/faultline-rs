@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-36650812.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba5fd36.js"></script>
+        <script src="../toc-aa650822.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -175,14 +175,14 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="artifact-schema"><a class="header" href="#artifact-schema">Artifact Schema</a></h1>
-<p>Faultline produces a structured JSON report (<code>analysis.json</code>) for every run. The report conforms to a versioned JSON Schema.</p>
+<p>Faultline produces a structured JSON report (<code>analysis.json</code>) for a completed history search. The report conforms to a versioned JSON Schema.</p>
 <h2 id="schema-location"><a class="header" href="#schema-location">Schema location</a></h2>
-<p>The canonical schema is at <a href="../../../../schemas/analysis-report.schema.json"><code>schemas/analysis-report.schema.json</code></a> in the repository root.</p>
+<p>The canonical schema is at <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/analysis-report.schema.json"><code>schemas/analysis-report.schema.json</code></a> in the repository root.</p>
 <p>The schema is auto-generated from the Rust types using <code>schemars</code>. To regenerate after type changes:</p>
 <pre><code class="language-bash">cargo xtask generate-schema
 </code></pre>
 <h2 id="schema-version"><a class="header" href="#schema-version">Schema version</a></h2>
-<p>The <code>schema_version</code> field in <code>AnalysisReport</code> tracks the contract version. The current version is <code>0.1.0</code>. Breaking changes to the report structure require a version bump.</p>
+<p>The <code>schema_version</code> field in <code>AnalysisReport</code> tracks the contract version. The current version is <code>0.4.0</code>. Breaking changes to the report structure require a version bump.</p>
 <h2 id="top-level-structure"><a class="header" href="#top-level-structure">Top-level structure</a></h2>
 <p>The <code>AnalysisReport</code> object contains:</p>
 <div class="table-wrapper">
@@ -192,14 +192,17 @@
 </thead>
 <tbody>
 <tr><td><code>run_id</code></td><td>string</td><td>Unique identifier for this analysis run</td></tr>
-<tr><td><code>schema_version</code></td><td>string</td><td>Schema contract version (default <code>"0.1.0"</code>)</td></tr>
+<tr><td><code>schema_version</code></td><td>string</td><td>Schema contract version (default <code>"0.4.0"</code>)</td></tr>
 <tr><td><code>created_at_epoch_seconds</code></td><td>integer</td><td>Unix timestamp of report creation</td></tr>
-<tr><td><code>request</code></td><td><code>AnalysisRequest</code></td><td>The original analysis parameters</td></tr>
+<tr><td><code>request</code></td><td><code>AnalysisRequest</code></td><td>Analysis parameters with the selected redaction policy applied</td></tr>
 <tr><td><code>sequence</code></td><td><code>RevisionSequence</code></td><td>The commit sequence that was searched</td></tr>
 <tr><td><code>observations</code></td><td>array of <code>ProbeObservation</code></td><td>All probe results, ordered by <code>sequence_index</code></td></tr>
 <tr><td><code>outcome</code></td><td><code>LocalizationOutcome</code></td><td>The localization result (FirstBad, SuspectWindow, or Inconclusive)</td></tr>
 <tr><td><code>changed_paths</code></td><td>array of <code>PathChange</code></td><td>Files changed in the regression window</td></tr>
 <tr><td><code>surface</code></td><td><code>SurfaceSummary</code></td><td>Coarse subsystem bucketing of changed paths</td></tr>
+<tr><td><code>suspect_surface</code></td><td>array</td><td>Ranked paths and investigation hints</td></tr>
+<tr><td><code>reproduction_capsules</code></td><td>array</td><td>Recorded inputs for reproducing probes</td></tr>
+<tr><td><code>provenance</code></td><td>object or null</td><td>Artifact origin when available</td></tr>
 </tbody>
 </table>
 </div>
@@ -207,10 +210,15 @@
 <h3 id="localizationoutcome"><a class="header" href="#localizationoutcome">LocalizationOutcome</a></h3>
 <p>A tagged union with three variants:</p>
 <ul>
-<li><strong>FirstBad</strong> — <code>last_good</code>, <code>first_bad</code> (CommitId), <code>confidence</code></li>
+<li><strong>FirstBad</strong> — <code>last_good</code>, <code>first_bad</code> (CommitId), <code>confidence</code>, <code>basis</code></li>
 <li><strong>SuspectWindow</strong> — <code>lower_bound_exclusive</code>, <code>upper_bound_inclusive</code> (CommitId), <code>confidence</code>, <code>reasons</code> (array of AmbiguityReason)</li>
 <li><strong>Inconclusive</strong> — <code>reasons</code> (array of AmbiguityReason)</li>
 </ul>
+<p>For <code>FirstBad</code>, the two adjacent commits have direct evidence. The <code>basis</code>
+field records the coverage of the sequence. <code>observed_adjacent</code> includes
+<code>unexamined</code>. <code>sampled_no_contradiction</code> adds <code>probed</code>. Only <code>exhaustive</code>
+establishes that the entire supplied sequence was observed without finding
+a contradiction. A boundary alone cannot rule out earlier failures and repairs.</p>
 <h3 id="probeobservation"><a class="header" href="#probeobservation">ProbeObservation</a></h3>
 <div class="table-wrapper">
 <table>
@@ -224,7 +232,11 @@
 <tr><td><code>exit_code</code></td><td>integer or null</td><td>Process exit code</td></tr>
 <tr><td><code>timed_out</code></td><td>boolean</td><td>Whether the probe timed out</td></tr>
 <tr><td><code>duration_ms</code></td><td>integer</td><td>Probe execution time in milliseconds</td></tr>
-<tr><td><code>sequence_index</code></td><td>integer</td><td>Order in which this probe was executed</td></tr>
+<tr><td><code>sequence_index</code></td><td>integer</td><td>Order in which this probe was recorded</td></tr>
+<tr><td><code>stdout</code>, <code>stderr</code></td><td>strings</td><td>Bounded previews, scrubbed by default</td></tr>
+<tr><td><code>signal_number</code></td><td>integer or null</td><td>Signal when available</td></tr>
+<tr><td><code>probe_command</code>, <code>working_dir</code></td><td>strings</td><td>Reproduction details</td></tr>
+<tr><td><code>flake_signal</code></td><td>object or null</td><td>Retry counts and stability evidence</td></tr>
 </tbody>
 </table>
 </div>
@@ -242,11 +254,34 @@
 </div>
 <h2 id="validation"><a class="header" href="#validation">Validation</a></h2>
 <p>To validate a report against the schema programmatically, use any JSON Schema draft-07 validator with the schema file.</p>
+<h2 id="queue-artifacts"><a class="header" href="#queue-artifacts">Queue artifacts</a></h2>
+<p>The merge-queue interface has separate versioned contracts, also generated by
+<code>cargo xtask generate-schema</code> and drift-checked in CI:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Artifact</th><th>Schema</th><th>Version</th></tr>
+</thead>
+<tbody>
+<tr><td>Queue manifest (<code>QueueDiagnosisRequest</code>)</td><td><a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/queue-diagnosis-request.schema.json"><code>schemas/queue-diagnosis-request.schema.json</code></a></td><td><code>0.1.0</code></td></tr>
+<tr><td>Recovery report (<code>RecoveryReport</code>)</td><td><a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/queue-recovery-report.schema.json"><code>schemas/queue-recovery-report.schema.json</code></a></td><td><code>0.2.0</code></td></tr>
+<tr><td>Recovery verification artifact</td><td><a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/schemas/queue-recovery-verification.schema.json"><code>schemas/queue-recovery-verification.schema.json</code></a></td><td><code>0.2.0</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>faultline-rs queue diagnose</code> writes a <code>RecoveryReport</code>, including diagnosis
+fidelity/reproduction evidence, findings, experiments, plan, verification,
+outcome, accounting breakdown, and comparison baselines. <code>faultline-rs queue verify</code> writes a <code>RecoveryVerificationArtifact</code> and fails closed on stale
+evidence. Read <code>outcome.state</code> in a report and <code>verification.outcome</code> in
+a verification artifact. Only <code>recovered</code> and <code>verified</code>, respectively,
+indicate success. Schema validation alone cannot establish tree fidelity,
+evidence freshness or a valid ordered plan. Queue artifacts never authorize a
+queue mutation or PR action.</p>
 <h2 id="export-formats"><a class="header" href="#export-formats">Export formats</a></h2>
 <p>Faultline also supports exporting reports to:</p>
 <ul>
-<li><strong>SARIF v2.1.0</strong> — via <code>faultline-sarif</code> crate (<code>to_sarif(&amp;report)</code>)</li>
-<li><strong>JUnit XML</strong> — via <code>faultline-junit</code> crate (<code>to_junit_xml(&amp;report)</code>)</li>
+<li><strong>SARIF v2.1.0</strong> — via <code>faultline-sarif</code> crate (<code>to_sarif(&amp;report, &amp;policy)</code>)</li>
+<li><strong>JUnit XML</strong> — via <code>faultline-junit</code> crate (<code>to_junit_xml(&amp;report, &amp;policy)</code>)</li>
 </ul>
 
                     </main>

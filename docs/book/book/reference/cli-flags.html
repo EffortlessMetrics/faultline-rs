@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-36650812.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba5fd36.js"></script>
+        <script src="../toc-aa650822.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -176,7 +176,7 @@
                     <main>
                         <h1 id="cli-flags"><a class="header" href="#cli-flags">CLI Flags</a></h1>
 <p>Reference for all <code>faultline-rs</code> command-line flags.</p>
-<h2 id="required-flags"><a class="header" href="#required-flags">Required flags</a></h2>
+<h2 id="required-flags-for-history-searches"><a class="header" href="#required-flags-for-history-searches">Required flags for history searches</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -190,7 +190,7 @@
 </div>
 <p>One of <code>--cmd</code> or <code>--program</code> is also required (see Predicate flags below).</p>
 <h2 id="predicate-flags"><a class="header" href="#predicate-flags">Predicate flags</a></h2>
-<p>Exactly one of these must be provided:</p>
+<p>Choose exactly one predicate form.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -213,7 +213,7 @@
 <tr><td><code>--kind &lt;KIND&gt;</code></td><td>string</td><td><code>custom</code></td><td>Probe kind label: <code>build</code>, <code>test</code>, <code>lint</code>, <code>perf-threshold</code>, <code>custom</code></td></tr>
 <tr><td><code>--shell &lt;SHELL&gt;</code></td><td>string</td><td>system default</td><td>Shell for <code>--cmd</code> predicates: <code>sh</code>, <code>cmd</code>, <code>powershell</code></td></tr>
 <tr><td><code>--env &lt;KEY=VALUE&gt;</code></td><td>string (repeatable)</td><td>—</td><td>Environment variables injected into the predicate process</td></tr>
-<tr><td><code>--timeout-seconds &lt;N&gt;</code></td><td>integer</td><td><code>300</code></td><td>Maximum seconds per predicate invocation before timeout (indeterminate)</td></tr>
+<tr><td><code>--timeout-seconds &lt;N&gt;</code></td><td>integer</td><td><code>300</code></td><td>Deadline per invocation (1–86,400 seconds). Cleanup can add time after a timeout.</td></tr>
 </tbody>
 </table>
 </div>
@@ -236,10 +236,19 @@
 <tr><th>Flag</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--max-probes &lt;N&gt;</code></td><td>integer</td><td><code>64</code></td><td>Maximum number of predicate invocations before stopping</td></tr>
+<tr><td><code>--max-probes &lt;N&gt;</code></td><td>integer</td><td><code>64</code></td><td>Positive search budget. Endpoint checks and retries can add launches beyond this number.</td></tr>
+<tr><td><code>--monotonicity &lt;MODE&gt;</code></td><td><code>off</code>, <code>sample</code>, <code>sample:&lt;N&gt;</code>, <code>exhaustive</code></td><td><code>off</code></td><td>Check for a later repair. <code>sample</code> requests up to 8 extra observations. <code>exhaustive</code> checks unobserved revisions until a contradiction or the budget stops it. Inspect <code>basis</code> to see coverage.</td></tr>
+<tr><td><code>--verify-monotonicity</code></td><td>bool</td><td><code>false</code></td><td>Alias for <code>--monotonicity sample</code>. Conflicts with an explicit <code>--monotonicity</code></td></tr>
+<tr><td><code>--retries &lt;N&gt;</code></td><td>integer</td><td><code>0</code></td><td>Additional attempts per probe, up to 10</td></tr>
+<tr><td><code>--stability-threshold &lt;P&gt;</code></td><td>number</td><td><code>1</code></td><td>Fraction from 0 through 1 that the most frequent result must reach for a stable flake signal</td></tr>
 </tbody>
 </table>
 </div>
+<p>Use <code>--max-probes</code> for a history search budget. The program checks both
+endpoints before its narrowing loop. Cached observations, retries and
+monotonicity checks affect how many times the command actually runs.
+For queues use the manifest policy, including <code>max_total_probes</code> for a
+limit on new launches across the investigation.</p>
 <h2 id="output-flags"><a class="header" href="#output-flags">Output flags</a></h2>
 <div class="table-wrapper">
 <table>
@@ -248,14 +257,18 @@
 </thead>
 <tbody>
 <tr><td><code>--output-dir &lt;PATH&gt;</code></td><td>path</td><td><code>faultline-report</code></td><td>Directory for output artifacts (<code>analysis.json</code>, <code>index.html</code>)</td></tr>
-<tr><td><code>--no-render</code></td><td>bool</td><td><code>false</code></td><td>Skip HTML report generation; only produce <code>analysis.json</code></td></tr>
+<tr><td><code>--no-render</code></td><td>bool</td><td><code>false</code></td><td>Write <code>analysis.json</code> without rendering HTML or Markdown</td></tr>
+<tr><td><code>--markdown</code></td><td>bool</td><td><code>false</code></td><td>Also render <code>dossier.md</code></td></tr>
+<tr><td><code>--unsafe-include-env</code></td><td>bool</td><td><code>false</code></td><td>Allow raw environment values in shareable output</td></tr>
+<tr><td><code>--unsafe-include-output</code></td><td>bool</td><td><code>false</code></td><td>Disable common secret scrubbing in output</td></tr>
 </tbody>
 </table>
 </div>
+<p>Inspect artifacts before sharing. The unsafe flags can disclose credentials.
+Local <code>.faultline/runs/</code> records keep full data. Protect those files even
+with default output settings.</p>
 <h2 id="run-mode-flags"><a class="header" href="#run-mode-flags">Run mode flags</a></h2>
-<p>These flags are mutually exclusive. The current CLI uses cached observations
-for all three modes. <code>--force</code> and <code>--fresh</code> are accepted and validated, but do
-not currently request fresh checks:</p>
+<p>Choose at most one history search mode.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -263,12 +276,50 @@ not currently request fresh checks:</p>
 </thead>
 <tbody>
 <tr><td><code>--resume</code></td><td>bool</td><td><code>false</code></td><td>Explicitly resume from cached observations (default behavior)</td></tr>
-<tr><td><code>--force</code></td><td>bool</td><td><code>false</code></td><td>Currently does not clear cached observations or force re-probing</td></tr>
-<tr><td><code>--fresh</code></td><td>bool</td><td><code>false</code></td><td>Currently does not delete the run directory or start a fresh run</td></tr>
+<tr><td><code>--force</code></td><td>bool</td><td><code>false</code></td><td>Invalidate cached observations and re-probe the sequence</td></tr>
+<tr><td><code>--fresh</code></td><td>bool</td><td><code>false</code></td><td>Delete the run directory and start a fresh run</td></tr>
 </tbody>
 </table>
 </div>
-<p>If none of these are specified, faultline resumes from cached observations by default.</p>
+<p>A warm search reuses observations by default. <code>--output-dir</code> controls where
+reports go. Changing it alone does not force a new probe.</p>
+<h2 id="completed-runs"><a class="header" href="#completed-runs">Completed runs</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>inspect-run --run-dir &lt;DIR&gt; [--json]</code></td><td>Explain the files in a run</td></tr>
+<tr><td><code>reproduce --run-dir &lt;DIR&gt; [--commit &lt;SHA&gt;] [--shell]</code></td><td>Show a reproduction capsule or print its script</td></tr>
+<tr><td><code>diff-runs --left &lt;FILE&gt; --right &lt;FILE&gt; [--json]</code></td><td>Compare two analysis reports</td></tr>
+<tr><td><code>export-markdown --run-dir &lt;DIR&gt;</code></td><td>Print a Markdown dossier</td></tr>
+<tr><td><code>bundle --source &lt;PATH&gt; --output &lt;PATH&gt; [--format &lt;FORMAT&gt;]</code></td><td>Use <code>dir</code> or <code>tar-gz</code>. Add <code>--include-sarif</code> or <code>--include-junit</code> as needed</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="queue-subcommands"><a class="header" href="#queue-subcommands">Queue subcommands</a></h2>
+<p><code>faultline-rs queue</code> exposes the merge-queue diagnosis and recovery-plan
+contract without requiring Rust code:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>queue diagnose --manifest &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Diagnose a versioned queue manifest, propose a recovery plan, and verify a reconstructed queue when proposed; writes a <code>RecoveryReport</code> JSON.</td></tr>
+<tr><td><code>queue verify --manifest &lt;PATH&gt; --plan &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Re-check evidence freshness and verify a previously proposed plan; accepts a <code>RecoveryPlan</code> or a <code>RecoveryReport</code> containing one; writes a <code>RecoveryVerificationArtifact</code> JSON.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Use an absolute <code>--repo &lt;PATH&gt;</code> before <code>queue</code> to override <code>repo_root</code>.
+The default <code>.</code> leaves the manifest path in effect. Redaction
+opt-outs also go before <code>queue</code>. Configure checks, retries, timeouts and
+budgets in the manifest. Both commands can execute its code. Choose trusted
+inputs and an isolated environment.</p>
+<p>See the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository">runnable queue example</a>
+and <a href="exit-codes.html">exit codes</a>. Verification never merges a PR or changes
+a queue.</p>
 <h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
 <p>Basic usage with a shell command:</p>
 <pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test"
