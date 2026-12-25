@@ -16,6 +16,7 @@ serde_json.workspace = true
 faultline-ports = { path = "../faultline-ports", version = "0.2.0" }
 faultline-types = { path = "../faultline-types", version = "0.2.0" }
 tempfile = "3"
+same-file = "1"
 
 [dev-dependencies]
 proptest = { workspace = true }

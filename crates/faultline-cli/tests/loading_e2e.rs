@@ -339,6 +339,62 @@ fn cli_export_markdown_loads_from_analysis_json_only_directory() -> anyhow::Resu
 // ============================================================================
 
 #[test]
+fn cli_diff_runs_escapes_control_characters_only_in_text() -> anyhow::Result<()> {
+    let left = setup_report_json_only()?;
+    let right = setup_report_json_only()?;
+    let raw = "src/café\noutcome CHANGED\u{1b}[2J.rs";
+    let mut report: serde_json::Value = serde_json::from_str(&minimal_report_json())?;
+    let surface = report
+        .get_mut("suspect_surface")
+        .ok_or_else(|| anyhow::anyhow!("fixture missing suspect_surface"))?;
+    *surface = serde_json::json!([{
+        "path": raw, "priority_score": 100, "surface_kind": "source",
+        "change_status": "Added", "is_execution_surface": false, "owner_hint": null
+    }]);
+    std::fs::write(
+        right.path().join("report.json"),
+        serde_json::to_vec(&report)?,
+    )?;
+    let compare = |a: &std::path::Path, b: &std::path::Path| -> anyhow::Result<Command> {
+        let mut cmd = Command::new(cli_binary()?);
+        cmd.args(["diff-runs", "--left"])
+            .arg(a)
+            .arg("--right")
+            .arg(b);
+        Ok(cmd)
+    };
+    for (a, b, label, key) in [
+        (
+            left.path(),
+            right.path(),
+            "paths-added",
+            "suspect_paths_added",
+        ),
+        (
+            right.path(),
+            left.path(),
+            "paths-removed",
+            "suspect_paths_removed",
+        ),
+    ] {
+        let text = compare(a, b)?.output()?;
+        ensure!(text.status.success(), "comparison failed: {text:?}");
+        let stdout = String::from_utf8(text.stdout)?;
+        ensure!(!stdout.contains('\u{1b}') && !stdout.contains("\noutcome CHANGED"));
+        ensure!(
+            stdout.lines().any(|line| line.starts_with(label)
+                && line.contains(r"src/café\noutcome CHANGED\u{1b}[2J.rs")),
+            "{stdout}"
+        );
+        let json = compare(a, b)?.arg("--json").output()?;
+        ensure!(json.status.success(), "JSON comparison failed: {json:?}");
+        let value: serde_json::Value = serde_json::from_slice(&json.stdout)?;
+        ensure_eq!(value.get(key), Some(&serde_json::json!([raw])));
+    }
+    Ok(())
+}
+
+#[test]
 fn cli_diff_runs_loads_from_report_json_file_path() -> anyhow::Result<()> {
     let dir = setup_report_json_only()?;
     let report_path = dir.path().join("report.json");

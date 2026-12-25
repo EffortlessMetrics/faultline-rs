@@ -27,11 +27,13 @@ const OWNED_WORKTREE_GRACE: Duration =
 /// Settings for populating a probe checkout: repository hooks must not alter
 /// or veto the tree, and the user's sparse-checkout cone must not hide files
 /// of the probed commit. `-c` affects only the one command.
-const CHECKOUT_SETTINGS: [&str; 4] = [
+const CHECKOUT_SETTINGS: [&str; 6] = [
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
     "core.sparseCheckout=false",
+    "-c",
+    "core.fsmonitor=false",
 ];
 
 /// Every Git invocation starts here so that it acts on the repository found
@@ -939,11 +941,35 @@ impl QueueIntegrationPort for GitAdapter {
 }
 
 impl GitAdapter {
+    /// Git 2.54 also reads hooks from configuration. Clear each event list
+    /// for this command only. Resolve includes in the target context each
+    /// time: a linked worktree can have different config from its parent.
+    fn checkout_settings(&self, mut context: Vec<OsString>) -> Result<Vec<OsString>> {
+        context.extend(CHECKOUT_SETTINGS.map(OsString::from));
+        let names = self.git_output(
+            context
+                .iter()
+                .cloned()
+                .chain(["config", "--null", "--name-only", "--list"].map(OsString::from))
+                .collect(),
+        )?;
+        let mut seen = HashSet::new();
+        for key in names.split('\0') {
+            if key.starts_with("hook.") && key.ends_with(".event") && seen.insert(key) {
+                if key.contains('=') || key.contains(['\r', '\n']) {
+                    return Err(FaultlineError::Git(
+                        "cannot safely disable a configured Git hook".to_owned(),
+                    ));
+                }
+                context.extend([OsString::from("-c"), OsString::from(format!("{key}="))]);
+            }
+        }
+        Ok(context)
+    }
+
     fn populate_checkout(&self, checkout: &CheckedOutRevision) -> Result<()> {
-        // Register the worktree without files first: `core.hooksPath` does not
-        // disable the configured hooks of Git 2.54 and later, but Git runs no
-        // post-checkout hook of either kind when it skips the checkout.
-        let mut add: Vec<OsString> = CHECKOUT_SETTINGS.map(OsString::from).to_vec();
+        // Register first so the reset below can use the new worktree's config.
+        let mut add = self.checkout_settings(Vec::new())?;
         add.extend(["worktree", "add", "--no-checkout", "--detach", "--"].map(OsString::from));
         add.push(checkout.path.as_os_str().to_os_string());
         add.push(OsString::from(checkout.commit.0.clone()));
@@ -955,8 +981,7 @@ impl GitAdapter {
         git_dir.push(checkout.path.join(".git"));
         let mut work_tree = OsString::from("--work-tree=");
         work_tree.push(&checkout.path);
-        let mut reset = vec![git_dir, work_tree];
-        reset.extend(CHECKOUT_SETTINGS.map(OsString::from));
+        let mut reset = self.checkout_settings(vec![git_dir, work_tree])?;
         reset.extend(["reset", "--hard", "--quiet", "--no-recurse-submodules"].map(OsString::from));
         self.git_status(reset)
     }
@@ -1412,10 +1437,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
     #[test]
     fn changed_paths_refuses_lossy_file_names() -> TestResult {
-        use std::os::unix::ffi::OsStrExt;
+        use std::io::Write;
         let tmp = tempfile::tempdir()?;
         let repo = tmp.path();
         git_cmd(repo, &["init"])?;
@@ -1423,15 +1447,34 @@ mod tests {
         git_cmd(repo, &["config", "user.name", "Test"])?;
         git_cmd(repo, &["commit", "--allow-empty", "-m", "initial"])?;
         let from = CommitId(git_cmd(repo, &["rev-parse", "HEAD"])?);
+        // Write tree records directly. Host filesystems need not accept these names.
+        let blob = git_cmd(repo, &["hash-object", "-w", "--stdin"])?;
+        let mut child = git_command(repo)
+            .args(["mktree", "-z"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut tree = child.stdin.take().ok_or("mktree needs stdin")?;
         for name in [b"file-\xfe", b"file-\xff"] {
-            fs::write(
-                repo.join(std::ffi::OsStr::from_bytes(name)),
-                b"different names",
-            )?;
+            write!(tree, "100644 blob {blob}\t")?;
+            tree.write_all(name)?;
+            tree.write_all(&[0])?;
         }
-        git_cmd(repo, &["add", "."])?;
-        git_cmd(repo, &["commit", "-m", "non-UTF-8 names"])?;
-        let to = CommitId(git_cmd(repo, &["rev-parse", "HEAD"])?);
+        drop(tree);
+        let result = child.wait_with_output()?;
+        faultline_fixtures::ensure!(result.status.success(), "mktree failed");
+        let tree_id = String::from_utf8(result.stdout)?;
+        let to = CommitId(git_cmd(
+            repo,
+            &[
+                "commit-tree",
+                tree_id.trim(),
+                "-p",
+                &from.0,
+                "-m",
+                "raw paths",
+            ],
+        )?);
         let result = GitAdapter::new(repo)?.changed_paths(&from, &to);
         faultline_fixtures::ensure!(
             matches!(&result, Err(FaultlineError::Git(message)) if message.contains("UTF-8")),
@@ -2605,10 +2648,38 @@ mod checkout_fidelity_tests {
         // `core.hooksPath` does not disable. Older versions ignore these keys.
         git_cmd(root, &["config", "hook.probe.event", "post-checkout"])?;
         git_cmd(root, &["config", "hook.probe.command", "false"])?;
+        // A multi-event configured hook also observes reset --hard. A
+        // post-index-change hook can change files even when Git exits zero.
+        git_cmd(root, &["config", "hook.probe.index.event", "post-checkout"])?;
+        git_cmd(
+            root,
+            &[
+                "config",
+                "--add",
+                "hook.probe.index.event",
+                "post-index-change",
+            ],
+        )?;
+        git_cmd(
+            root,
+            &[
+                "config",
+                "hook.probe.index.command",
+                "echo changed > a/one.txt",
+            ],
+        )?;
 
         let adapter = GitAdapter::new(root)?;
         let checkout = adapter.checkout_revision(&head)?;
-        faultline_fixtures::ensure_eq!(git_cmd(&checkout.path, &["status", "--porcelain"])?, "");
+        let tracked = fs::read_to_string(checkout.path.join("a/one.txt"))?;
+        faultline_fixtures::ensure_eq!(tracked.trim(), "tracked");
+        faultline_fixtures::ensure_eq!(
+            git_cmd(
+                &checkout.path,
+                &["--no-optional-locks", "status", "--porcelain"]
+            )?,
+            ""
+        );
         faultline_fixtures::ensure_eq!(git_cmd(&checkout.path, &["rev-parse", "HEAD"])?, head.0);
         adapter.cleanup_checkout(&checkout)?;
         faultline_fixtures::ensure!(hook.is_file(), "the user's hook must stay installed");

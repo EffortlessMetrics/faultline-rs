@@ -396,6 +396,7 @@ dependencies = [
  "faultline-ports",
  "faultline-types",
  "proptest",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

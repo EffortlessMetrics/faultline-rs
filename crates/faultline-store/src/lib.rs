@@ -3,7 +3,7 @@ use faultline_types::{
     AnalysisReport, AnalysisRequest, FaultlineError, ProbeObservation, Result, RunHandle,
 };
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,13 +25,27 @@ fn atomic_write(target: &Path, content: &[u8]) -> std::io::Result<()> {
 /// The operating system drops the lock when the owning process ends, however
 /// it ends, so a lock can never be stale and PID liveness is never consulted.
 #[derive(Debug)]
-struct RunLock(File);
+struct RunLock(same_file::Handle);
+
+impl RunLock {
+    /// A replacement directory can have exactly the same canonical path,
+    /// yet use a different lock. Compare the live handle with the entry.
+    fn require_current(&self, path: &Path) -> Result<()> {
+        if !fs::symlink_metadata(path)?.is_file() || self.0 != same_file::Handle::from_path(path)? {
+            return Err(FaultlineError::Store(format!(
+                "run lock was replaced at {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+}
 
 impl Drop for RunLock {
     fn drop(&mut self) {
         // Closing the file is not enough on Unix while a child process that is
         // between fork and exec still shares the descriptor, so unlock first.
-        let _unlocked = self.0.unlock();
+        let _unlocked = self.0.as_file().unlock();
     }
 }
 
@@ -103,16 +117,21 @@ impl FileRunStore {
     /// Lock the run for this store, or report who holds it. Preparing a run
     /// that this store already holds succeeds.
     ///
+    fn lock_path(&self, run: &RunHandle) -> PathBuf {
+        self.root.join(format!("{}.lock", run.id))
+    }
+
     /// The locked file sits beside the run directory and is never deleted:
     /// `delete_run` must not drop the lock, and unlinking a locked file would
     /// let another process lock a new file of the same name. The owner's PID
     /// goes in a separate file because Windows denies reads of a locked one.
     fn acquire_lock(&self, run: &RunHandle, locks: &mut HeldRuns) -> Result<bool> {
         self.require_root()?;
-        if locks.contains_key(&run.id) {
+        let path = self.lock_path(run);
+        if let Some(lock) = locks.get(&run.id) {
+            lock.require_current(&path)?;
             return Ok(false);
         }
-        let path = self.root.join(format!("{}.lock", run.id));
         match fs::symlink_metadata(&path) {
             Ok(metadata) if !metadata.is_file() => {
                 return Err(FaultlineError::Store(format!(
@@ -130,7 +149,9 @@ impl FileRunStore {
             .open(&path)?;
         match file.try_lock() {
             Ok(()) => {
-                locks.insert(run.id.clone(), RunLock(file));
+                let lock = RunLock(same_file::Handle::from_file(file)?);
+                lock.require_current(&path)?;
+                locks.insert(run.id.clone(), lock);
                 Ok(true)
             }
             Err(TryLockError::WouldBlock) => {
@@ -157,7 +178,11 @@ impl FileRunStore {
     /// so it can never be the next owner's.
     fn release_lock(&self, run: &RunHandle, locks: &mut HeldRuns) {
         if let Some(lock) = locks.remove(&run.id) {
-            if self.require_root().is_ok() && require_directory(&run.root).is_ok() {
+            if self.require_root().is_ok()
+                && run.root == self.run_root(&run.id)
+                && lock.require_current(&self.lock_path(run)).is_ok()
+                && require_directory(&run.root).is_ok()
+            {
                 let _removed = fs::remove_file(self.owner_path(run));
             }
             drop(lock);
@@ -169,16 +194,18 @@ impl FileRunStore {
     fn require_ownership(&self, run: &RunHandle) -> Result<MutexGuard<'_, HeldRuns>> {
         let locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         self.require_root()?;
-        if !locks.contains_key(&run.id)
-            || run.root != self.run_root(&run.id)
-            || !fs::symlink_metadata(&run.root)?.is_dir()
-        {
+        let Some(lock) = locks
+            .get(&run.id)
+            .filter(|_| run.root == self.run_root(&run.id))
+        else {
             return Err(FaultlineError::Store(format!(
                 "run {} is not held by this store at {}",
                 run.id,
                 run.root.display()
             )));
-        }
+        };
+        lock.require_current(&self.lock_path(run))?;
+        require_directory(&run.root)?;
         Ok(locks)
     }
 
@@ -916,6 +943,37 @@ mod tests {
             !handle.root.join(".lock").exists(),
             "lock should be released after save_report"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_store_invalidates_held_locks() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("store");
+        let request = sample_request();
+        let original = FileRunStore::new(&root)?;
+        let stale = original.prepare_run(&request)?;
+        // Windows refuses to move a directory containing an open file,
+        // but allows renaming that file itself when delete sharing is set.
+        #[cfg(windows)]
+        let target = original.lock_path(&stale);
+        #[cfg(not(windows))]
+        let target = &root;
+        fs::rename(target, tmp.path().join("moved"))?;
+        let other = FileRunStore::new(&root)?;
+        let current = other.prepare_run(&request)?;
+        let sentinel = current.root.join("sentinel");
+        fs::write(&sentinel, b"kept")?;
+        if original.prepare_run(&request).is_ok()
+            || original.delete_run(&stale).is_ok()
+            || fs::read(sentinel)? != b"kept"
+            || !other.owner_path(&current).is_file()
+        {
+            return Err(FaultlineError::Store(
+                "replaced lock still granted ownership".into(),
+            ));
+        }
+        other.delete_run(&current)?;
         Ok(())
     }
 
