@@ -376,6 +376,15 @@ reason = "Fresh-release plan for 0.1.0: complete public package set in dependenc
 covered_by = ["python3 .github/tests/test_release_workflow.py", ".github/workflows/release.yml", "cargo xtask check-file-policy"]
 
 [[allow]]
+path = ".github/release-0.2.0.json"
+kind = "ci_release_plan"
+owner = "release/ci"
+surface = "ci"
+classification = "production"
+reason = "Fresh-release plan for 0.2.0: complete public package set in dependency order with no legacy anchors."
+covered_by = ["python3 .github/tests/test_release_workflow.py", ".github/workflows/release.yml", "cargo xtask check-file-policy"]
+
+[[allow]]
 path = ".github/tests/release_fixtures.py"
 kind = "ci_contract_fixture"
 owner = "release/ci"

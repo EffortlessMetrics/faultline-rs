@@ -10,12 +10,12 @@ publish = false
 [dependencies]
 clap.workspace = true
 anyhow.workspace = true
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
-faultline-loader = { path = "../faultline-loader", version = "0.1.0" }
-faultline-queue = { path = "../faultline-queue", version = "0.1.0" }
-faultline-render = { path = "../faultline-render", version = "0.1.0", optional = true }
-faultline-sarif = { path = "../faultline-sarif", version = "0.1.0", optional = true }
-faultline-junit = { path = "../faultline-junit", version = "0.1.0", optional = true }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
+faultline-loader = { path = "../faultline-loader", version = "0.2.0" }
+faultline-queue = { path = "../faultline-queue", version = "0.2.0" }
+faultline-render = { path = "../faultline-render", version = "0.2.0", optional = true }
+faultline-sarif = { path = "../faultline-sarif", version = "0.2.0", optional = true }
+faultline-junit = { path = "../faultline-junit", version = "0.2.0", optional = true }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

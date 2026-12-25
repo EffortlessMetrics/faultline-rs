@@ -188,8 +188,11 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertEqual(actual["tag"], "faultline-rs-v0.0.1")
         current = release.load_plan(HELPER.parents[2])
         self.assertEqual(current["version"], release.workspace_version(HELPER.parents[2]))
-        self.assertEqual(current["version"], "0.1.0")
-        self.assertEqual(current["tag"], "faultline-rs-v0.1.0")
+        previous = release.load_plan(HELPER.parents[2], "0.1.0")
+        self.assertEqual(previous["tag"], "faultline-rs-v0.1.0")
+        self.assertEqual(previous["publish_order"], current["publish_order"])
+        self.assertEqual(current["version"], "0.2.0")
+        self.assertEqual(current["tag"], "faultline-rs-v0.2.0")
         self.assertIsNone(current["published_source"])
         self.assertEqual(current["published"], {})
         self.assertEqual(set(current["publish_order"]), release.PUBLIC)
@@ -908,7 +911,13 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertNotIn("ref: refs/tags/v0.0.1", workflow)
         self.assertNotIn("workflow_dispatch:", workflow)
-        self.assertIn('tags: ["faultline-rs-v0.0.1", "faultline-rs-v0.1.0"]', workflow)
+        triggers = re.search(r'(?m)^    tags: (\[.+\])$', workflow)
+        self.assertIsNotNone(triggers)
+        planned = [json.loads(plan.read_text())["tag"] for plan in HELPER.parents[1].glob("release-*.json")]
+        self.assertEqual(sorted(json.loads(triggers[1])), sorted(planned))
+        self.assertIn("faultline-rs-v" + release.workspace_version(HELPER.parents[2]), planned)
+        limit = re.search(r"(?m)^    timeout-minutes: (\d+)$", workflow)
+        self.assertGreaterEqual(int(limit[1]), 120)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("contents: read", workflow)
         contracts = min(index for index in [workflow.find("python3 .github/tests/test_release_workflow.py"),
@@ -917,6 +926,11 @@ class MixedReleaseContracts(unittest.TestCase):
         isolation = workflow.index("python3 .github/scripts/release.py isolate")
         self.assertLess(contracts, isolation)
         self.assertLess(cache, isolation)
+        # Cargo reuses unpacked sources and overlay builds by version alone.
+        cache_step = workflow[cache:].split("\n      - ", 1)[0]
+        paths = cache_step.partition("\n          path: |\n")[2].partition("\n          key: ")[0]
+        self.assertEqual(paths.split(), ["~/.cargo/registry/index", "~/.cargo/registry/cache",
+                                         "~/.cargo/git", "target/release-tools"])
         previous = isolation
         for command in ("package", "dry-run", "inspect", "preflight", "publish", "verify"):
             current = workflow.index("python3 .github/scripts/release.py " + command)
@@ -933,6 +947,11 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertEqual(len(token_steps), 1)
         self.assertIn("python3 .github/scripts/release.py publish", token_steps[0])
         self.assertIn("if: steps.selection.outputs.publish == 'true'", token_steps[0])
+        for command in ("publish", "verify"):
+            [step] = [step for step in steps if "release.py " + command in step]
+            self.assertIn("if: steps.selection.outputs.publish == 'true'", step)
+        [preflight] = [step for step in steps if "release.py preflight" in step]
+        self.assertNotIn("if:", preflight, "branch qualification must check the registry")
         self.assertNotIn("cargo publish --workspace", workflow)
         self.assertIn("cargo install faultline-rs", workflow)
         self.assertIn("bin/faultline-rs", workflow)
@@ -1005,6 +1024,31 @@ class MixedReleaseContracts(unittest.TestCase):
                             self.assertTrue(target.is_relative_to(book.resolve()) and target.is_file(),
                                             f"{path} links outside the built book or to a missing file: {href}")
 
+    def test_packaged_readme_links_resolve_outside_the_crate_directory(self):
+        root = HELPER.parents[2]
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        destinations = re.findall(r"\]\(([^)]+)\)", readme)
+        prefix = f"{release.REPOSITORY}/blob/faultline-rs-v{release.workspace_version(root)}/"
+        paths = set()
+        for link in destinations:
+            self.assertTrue(link.startswith(("https://", "#")), link)
+            if link == f"{release.REPOSITORY}/blob/main/BUILDING.md":
+                continue  # The build fallback must work before the release is tagged.
+            if link.startswith(f"{release.REPOSITORY}/blob/"):
+                self.assertTrue(link.startswith(prefix), link)
+                path, _, anchor = link.removeprefix(prefix).partition("#")
+                source = (root / path).resolve()
+                self.assertTrue(source.is_relative_to(root.resolve()) and source.is_file(), link)
+                if anchor:
+                    headings = re.findall(r"^#+ (.*)$", source.read_text(encoding="utf-8"), re.M)
+                    self.assertIn(anchor, [re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-")
+                                           for h in headings], link)
+                paths.add(path)
+        self.assertTrue({"BUILDING.md", "CONTRIBUTING.md", "LICENSE",
+                         "docs/book/src/tutorials/first-run.md", "docs/sdlc/merge-queue-recovery.md",
+                         "docs/book/src/reference/predicate-contract.md",
+                         "docs/book/src/reference/cli-flags.md"} <= paths)
+
     def test_all_mixed_contracts_are_cataloged_and_exact_files_have_policy_receipts(self):
         repository = HELPER.parents[2]
         scenarios = (repository / "docs/scenarios/scenario_index.md").read_text()
@@ -1020,7 +1064,8 @@ class MixedReleaseContracts(unittest.TestCase):
         policy = tomllib.loads((repository / "policy/non-rust-allowlist.toml").read_text())
         covered = {item.get("path", item.get("glob")): item for item in policy["allow"]}
         for path in (".github/scripts/release.py", ".github/release-0.0.1.json",
-                     ".github/release-0.1.0.json", ".github/tests/release_fixtures.py"):
+                     ".github/release-0.1.0.json", ".github/release-0.2.0.json",
+                     ".github/tests/release_fixtures.py"):
             self.assertIn(path, covered)
             self.assertEqual(covered[path]["owner"], "release/ci")
             self.assertTrue(covered[path]["covered_by"])

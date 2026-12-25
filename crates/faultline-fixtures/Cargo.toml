@@ -8,8 +8,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
-faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
+faultline-codes = { path = "../faultline-codes", version = "0.2.0" }
 proptest = { workspace = true }
 anyhow.workspace = true
 tempfile = "3"

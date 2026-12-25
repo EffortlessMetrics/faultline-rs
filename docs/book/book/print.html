@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-36650812.js";
+            window.path_to_searchindex_js = "searchindex-a5bfedeb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-aa650822.js"></script>
@@ -184,12 +184,12 @@ at your good commit and fails at your bad commit. If <code>cargo test</code> cap
 problem, use that same command throughout the investigation.</p>
 <p>Run only trusted commands and history. A temporary worktree protects your
 checkout but still allows the command to use your files, network and credentials.</p>
-<p>You need Git and Rust 1.93 or newer. For the exact 0.1.0 release, run</p>
-<pre><code class="language-bash">cargo install faultline-rs --version =0.1.0 --locked
+<p>You need Git and Rust 1.93 or newer. For the exact 0.2.0 release, run</p>
+<pre><code class="language-bash">cargo install faultline-rs --version =0.2.0 --locked
 faultline-rs --version
 </code></pre>
-<p>If that version is unavailable, check <a href="https://github.com/EffortlessMetrics/faultline-rs/issues/122">release status</a> or <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
-Check that the executable reports <code>faultline-rs 0.1.0</code>.</p>
+<p>If that version is unavailable, check <a href="https://github.com/EffortlessMetrics/faultline-rs/issues/124">release status</a> or <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
+Check that the executable reports <code>faultline-rs 0.2.0</code>.</p>
 <h2 id="run-the-investigation"><a class="header" href="#run-the-investigation">Run the investigation</a></h2>
 <p>From your project’s directory, replace <code>GOOD_COMMIT</code> with a commit where the
 check passes. Use <code>HEAD</code> as the bad commit only if the check fails there.</p>
@@ -2123,6 +2123,7 @@ exit "$status"
 <tr><td>Python: <code>test_orphan_obsolete_private_and_unsupported_internal_lock_records_are_rejected</code></td><td>Orphan obsolete private and unsupported internal lock records are rejected</td><td>Generated normalized manifests and lock records</td><td>release/ci</td><td>Rejected archive and absent receipt</td><td>Exact binary and supported internal package identities before upload</td><td>Issue #52</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_branch_check_queue_cannot_displace_publication_tag</code></td><td>Branch queue cannot displace publication tag</td><td>Actual workflow expression and default one-pending queue model</td><td>release/ci</td><td>Old fixed-group cancellation and isolated tag serialization</td><td>Branch arrivals cannot cancel publication pending work</td><td>Issue #52</td><td>release</td><td>—</td><td>Scoped faultline-rs 0.0.1 publication</td><td><code>.github/workflows/release.yml</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_generated_book_uses_current_cli_install_and_command_names</code></td><td>Book and published command drift</td><td>Workspace version and tracked book</td><td>release/ci</td><td>Landing page, tutorial, print and search index</td><td>Exact install and CLI name agree with the workspace</td><td>#122</td><td>release</td><td>—</td><td>CLI install</td><td><code>docs/book/book/**</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
+<tr><td>Python: <code>test_packaged_readme_links_resolve_outside_the_crate_directory</code></td><td>Shared links must work on every crate page</td><td>Workspace README and source tree</td><td>release/ci</td><td>Published README</td><td>Versioned links match files and headings in the local checkout</td><td>#124</td><td>release</td><td>—</td><td>Package landing page</td><td>README.md</td><td>P1</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_verified_registry_version_disappearing_stops_before_upload</code></td><td>A verified package disappears on a later lookup</td><td>Simulated registry and Cargo</td><td>release/ci</td><td>Ordered event trace</td><td>Positive observations survive the credential boundary and prevent duplicate uploads</td><td>#122</td><td>release</td><td>—</td><td>Publication resume</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 <tr><td>Python: <code>test_registry_preflight_is_bound_to_the_qualified_receipt_and_inventory</code></td><td>An earlier preflight belongs to another candidate</td><td>Generated archives and altered snapshot</td><td>release/ci</td><td>Receipt hash and statuses</td><td>Mismatched receipt or inventory blocks uploads</td><td>#122</td><td>release</td><td>—</td><td>Publication resume</td><td><code>.github/scripts/release.py</code></td><td>P0</td><td>release/ci</td><td>yes</td></tr>
 </tbody>
@@ -2163,7 +2164,7 @@ exit "$status"
 </div>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="crate-map"><a class="header" href="#crate-map">Crate Map</a></h1>
-<p>The <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/.github/release-0.1.0.json">0.1.0 release plan</a> includes 15 public
+<p>The <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/.github/release-0.2.0.json">0.2.0 release plan</a> includes 15 public
 packages. The three private members are <code>faultline-fixtures</code>, <code>faultline-qual</code>
 and <code>xtask</code>. The table lists responsibilities, principal dependencies and
 verification techniques.</p>

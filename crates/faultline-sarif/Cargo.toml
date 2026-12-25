@@ -11,14 +11,14 @@ readme.workspace = true
 description = "SARIF export for faultline analysis reports"
 
 [dependencies]
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
+faultline-codes = { path = "../faultline-codes", version = "0.2.0" }
 faultline-fixtures = { path = "../faultline-fixtures" }
-faultline-junit = { path = "../faultline-junit", version = "0.1.0" }
+faultline-junit = { path = "../faultline-junit", version = "0.2.0" }
 proptest = { workspace = true }
 
 [lints]

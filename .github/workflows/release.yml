@@ -3,7 +3,7 @@ name: Release Check
 on:
   push:
     branches: ["main", "release/**"]
-    tags: ["faultline-rs-v0.0.1", "faultline-rs-v0.1.0"]
+    tags: ["faultline-rs-v0.0.1", "faultline-rs-v0.1.0", "faultline-rs-v0.2.0"]
 
 permissions:
   contents: read
@@ -22,7 +22,8 @@ concurrency:
 jobs:
   release-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Include time for a cold build and all 15 paced uploads.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,13 +44,17 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.93.1
 
+      # Never cache unpacked registry sources or workspace build output. Cargo's
+      # package overlay reuses both by version alone, so a cached faultline-*
+      # copy from an earlier commit would be verified in place of this source.
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-            target
-          key: release-check-${{ runner.os }}-1.93.1-${{ hashFiles('**/Cargo.lock') }}
+            target/release-tools
+          key: release-check-v2-${{ runner.os }}-1.93.1-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install release check tools
         run: cargo install --locked --profile dev --target-dir target/release-tools cargo-deny@0.19.0 cargo-audit@0.22.1 cargo-semver-checks@0.47.0
@@ -75,7 +80,7 @@ jobs:
       - name: Verify publication without uploading
         run: python3 .github/scripts/release.py dry-run
 
-      - name: Inspect mixed-source archive identity and landing copy
+      - name: Inspect archive identity and landing copy
         env:
           RELEASE_SOURCE_SHA: ${{ steps.selection.outputs.source_sha }}
         run: python3 .github/scripts/release.py inspect

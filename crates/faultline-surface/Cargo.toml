@@ -11,7 +11,7 @@ readme.workspace = true
 description = "Changed-path bucketing and suspect ranking for faultline"
 
 [dependencies]
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
 
 [dev-dependencies]
 proptest = "1"

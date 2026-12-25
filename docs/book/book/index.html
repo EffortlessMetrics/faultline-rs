@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-36650812.js";
+            window.path_to_searchindex_js = "searchindex-a5bfedeb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-aa650822.js"></script>
@@ -183,12 +183,12 @@ at your good commit and fails at your bad commit. If <code>cargo test</code> cap
 problem, use that same command throughout the investigation.</p>
 <p>Run only trusted commands and history. A temporary worktree protects your
 checkout but still allows the command to use your files, network and credentials.</p>
-<p>You need Git and Rust 1.93 or newer. For the exact 0.1.0 release, run</p>
-<pre><code class="language-bash">cargo install faultline-rs --version =0.1.0 --locked
+<p>You need Git and Rust 1.93 or newer. For the exact 0.2.0 release, run</p>
+<pre><code class="language-bash">cargo install faultline-rs --version =0.2.0 --locked
 faultline-rs --version
 </code></pre>
-<p>If that version is unavailable, check <a href="https://github.com/EffortlessMetrics/faultline-rs/issues/122">release status</a> or <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
-Check that the executable reports <code>faultline-rs 0.1.0</code>.</p>
+<p>If that version is unavailable, check <a href="https://github.com/EffortlessMetrics/faultline-rs/issues/124">release status</a> or <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
+Check that the executable reports <code>faultline-rs 0.2.0</code>.</p>
 <h2 id="run-the-investigation"><a class="header" href="#run-the-investigation">Run the investigation</a></h2>
 <p>From your project’s directory, replace <code>GOOD_COMMIT</code> with a commit where the
 check passes. Use <code>HEAD</code> as the bad commit only if the check fails there.</p>

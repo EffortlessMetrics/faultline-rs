@@ -12,15 +12,15 @@ problem, use that same command throughout the investigation.
 Run only trusted commands and history. A temporary worktree protects your
 checkout but still allows the command to use your files, network and credentials.
 
-You need Git and Rust 1.93 or newer. For the exact 0.1.0 release, run
+You need Git and Rust 1.93 or newer. For the exact 0.2.0 release, run
 
 ```bash
-cargo install faultline-rs --version =0.1.0 --locked
+cargo install faultline-rs --version =0.2.0 --locked
 faultline-rs --version
 ```
 
-If that version is unavailable, check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/122) or [build from source](https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md).
-Check that the executable reports `faultline-rs 0.1.0`.
+If that version is unavailable, check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/124) or [build from source](https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md).
+Check that the executable reports `faultline-rs 0.2.0`.
 
 ## Run the investigation
 

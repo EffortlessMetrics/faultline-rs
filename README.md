@@ -1,13 +1,13 @@
 # faultline-rs
 
 [![CI Fast](https://github.com/EffortlessMetrics/faultline-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/EffortlessMetrics/faultline-rs/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/LICENSE)
 
 Find the change that broke a test or build. Give faultline-rs a passing commit,
 a failing commit and your command. It runs the command in temporary Git
 worktrees and shows you the narrowest window the evidence supports.
 
-In 0.1.0 you can also investigate a failed merge queue, isolate a bad change
+You can also investigate a failed merge queue, isolate a bad change
 or an interaction, and test the remaining entries together.
 
 ## Get started
@@ -15,15 +15,17 @@ or an interaction, and test the remaining entries together.
 You need Git, Rust 1.93 or newer, a commit where your command passes, and a commit
 where it fails.
 
-To install exactly 0.1.0 from crates.io, run
+To install exactly 0.2.0 from crates.io, run
 
 ```bash
-cargo install faultline-rs --version =0.1.0 --locked
+cargo install faultline-rs --version =0.2.0 --locked
 faultline-rs --version
 ```
 
-Check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/122)
-or [build from source](BUILDING.md) if the version is unavailable. The command
+Check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/124)
+or [build the current branch](https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md) if the version is unavailable.
+
+Your check
 executes code from historical revisions with your permissions. Use a trusted
 repository and check, and keep unrelated credentials out of the environment.
 
@@ -35,7 +37,7 @@ faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
 ```
 
 Use your own test or build command if the project needs a different check.
-The [first-run guide](docs/book/src/tutorials/first-run.md) walks through choosing
+The [first-run guide](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/docs/book/src/tutorials/first-run.md) walks through choosing
 the commits and reading the result.
 
 ## What you get
@@ -52,7 +54,7 @@ checked, what happened, and where to investigate next. Keep
 
 ## Merge-queue diagnosis
 
-Start with the [runnable two-PR example](docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository).
+Start with the [runnable two-PR example](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository).
 A trusted manifest supplies the baseline, ordered PR heads, checks and actual
 failed merge-group commit. Git must support `merge-tree --write-tree`.
 
@@ -76,9 +78,9 @@ Faultline never changes the queue or merges a PR.
 
 ## Where to go next
 
-- [Run your first investigation](docs/book/src/tutorials/first-run.md)
-- [Choose a reliable check](docs/book/src/reference/predicate-contract.md)
-- [Use retries, cached results and other options](docs/book/src/reference/cli-flags.md)
-- [Build from source](BUILDING.md)
+- [Run your first investigation](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/docs/book/src/tutorials/first-run.md)
+- [Choose a reliable check](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/docs/book/src/reference/predicate-contract.md)
+- [Use retries, cached results and other options](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/docs/book/src/reference/cli-flags.md)
+- [Build from source](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/BUILDING.md)
 - [Report a problem](https://github.com/EffortlessMetrics/faultline-rs/issues)
-- [Contribute](CONTRIBUTING.md)
+- [Contribute](https://github.com/EffortlessMetrics/faultline-rs/blob/faultline-rs-v0.2.0/CONTRIBUTING.md)

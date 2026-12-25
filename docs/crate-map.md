@@ -1,6 +1,6 @@
 # Crate Map
 
-The [0.1.0 release plan](https://github.com/EffortlessMetrics/faultline-rs/blob/main/.github/release-0.1.0.json) includes 15 public
+The [0.2.0 release plan](https://github.com/EffortlessMetrics/faultline-rs/blob/main/.github/release-0.2.0.json) includes 15 public
 packages. The three private members are `faultline-fixtures`, `faultline-qual`
 and `xtask`. The table lists responsibilities, principal dependencies and
 verification techniques.

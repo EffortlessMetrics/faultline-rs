@@ -12,19 +12,19 @@ description = "Operational qualification suite for faultline (private harness, n
 publish = false
 
 [dependencies]
-faultline-app = { path = "../faultline-app", version = "0.1.0" }
-faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
-faultline-git = { path = "../faultline-git", version = "0.1.0" }
-faultline-ports = { path = "../faultline-ports", version = "0.1.0" }
-faultline-probe-exec = { path = "../faultline-probe-exec", version = "0.1.0" }
-faultline-store = { path = "../faultline-store", version = "0.1.0" }
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
+faultline-app = { path = "../faultline-app", version = "0.2.0" }
+faultline-codes = { path = "../faultline-codes", version = "0.2.0" }
+faultline-git = { path = "../faultline-git", version = "0.2.0" }
+faultline-ports = { path = "../faultline-ports", version = "0.2.0" }
+faultline-probe-exec = { path = "../faultline-probe-exec", version = "0.2.0" }
+faultline-store = { path = "../faultline-store", version = "0.2.0" }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
 tempfile = "3"
 
 [dev-dependencies]
-faultline-fixtures = { path = "../faultline-fixtures", version = "0.1.0" }
-faultline-localization = { path = "../faultline-localization", version = "0.1.0" }
-faultline-queue = { path = "../faultline-queue", version = "0.1.0" }
+faultline-fixtures = { path = "../faultline-fixtures", version = "0.2.0" }
+faultline-localization = { path = "../faultline-localization", version = "0.2.0" }
+faultline-queue = { path = "../faultline-queue", version = "0.2.0" }
 serde_json.workspace = true
 
 [lints]
