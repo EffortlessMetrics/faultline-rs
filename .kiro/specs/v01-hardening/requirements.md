@@ -90,10 +90,10 @@ Key observations about the current state that motivate these requirements:
 
 1. WHEN the Git_Adapter is constructed, THE Git_Adapter SHALL verify that the target path is a Git repository by running `git rev-parse --git-dir` and SHALL return a clear error if the path is not a Git repository.
 2. WHEN the Git_Adapter is constructed, THE Git_Adapter SHALL verify that the `git` binary is available on the system PATH and SHALL return a clear error if `git` is not found.
-3. WHEN a Scratch_Worktree directory exists from a previous interrupted run, THE Git_Adapter SHALL detect and remove stale worktree directories under `.faultline/scratch/` before creating new worktrees.
-4. IF probe execution fails hard (panic, signal, or adapter error), THEN THE Git_Adapter SHALL still attempt worktree cleanup via `git worktree remove --force` with fallback to directory deletion.
+3. WHEN the Git_Adapter starts, it SHALL reclaim only expired Faultline scratch worktrees with an available exclusive lease and matching ownership records beside the checkout and inside its Git registration. Live, recent, unmarked and unfamiliar directories SHALL survive.
+4. WHEN a checkout is released, only the issuing adapter or its clones SHALL remove it through Git. An empty reservation that failed before registration may be removed directly.
 5. THE Git_Adapter SHALL include tests for: ancestry-path linearization, first-parent linearization, rename handling in `changed_paths`, deleted file handling in `changed_paths`, and merge-heavy history linearization.
-6. WHEN `git worktree remove --force` fails and the fallback directory deletion also fails, THE Git_Adapter SHALL log a warning and continue rather than returning an error that masks the original probe result.
+6. IF Git refuses removal, THEN the adapter SHALL preserve the checkout and record for repair and report the failure. Startup SHALL warn and continue if an expired worktree cannot be removed.
 
 ### Requirement 5: Harden the Probe Executor
 
@@ -115,10 +115,10 @@ Key observations about the current state that motivate these requirements:
 
 #### Acceptance Criteria
 
-1. WHEN the Run_Store writes `observations.json`, `request.json`, or `report.json`, THE Run_Store SHALL write to a temporary file in the same directory and then atomically rename the temporary file to the target path.
-2. WHEN a localization run begins, THE Run_Store SHALL create a lock file (e.g., `.lock`) in the Run_Directory; IF the lock file already exists and is held by another process, THEN THE Run_Store SHALL return an error indicating that another process is using the same run. THE lock file is a local-machine-only, best-effort single-writer guard — not a distributed lock. Behavior may differ by platform (PID liveness checks are platform-specific).
-3. WHEN a localization run completes or fails, THE Run_Store SHALL release the lock file.
-4. THE Run_Store SHALL persist the tool version and Schema_Version in the Run_Directory metadata.
+1. WHEN the Run_Store writes run data, it SHALL create a unique temporary file in the destination directory and atomically replace the target. An unrelated temporary file SHALL survive. A generated `.gitignore` SHALL become visible only with complete rules and SHALL preserve an existing file.
+2. WHEN preparing a run, THE Run_Store SHALL acquire an exclusive operating-system lock on `{fingerprint}.lock` beside the run directory. Other stores and processes SHALL be refused while that lock is held, including during `--fresh`. The PID in `{fingerprint}/.lock` is diagnostic only. Separate fingerprints may run concurrently. Each successful preparation SHALL replace the write lease. An older or deserialized handle SHALL NOT delete, update or release the new run.
+3. THE Run_Store SHALL release a new lock on setup failure, on successful report save, or when its last owning clone is dropped. The OS releases the lock at process exit. The lock file itself stays in place.
+4. THE Run_Store SHALL persist the package version and `ANALYSIS_REPORT_SCHEMA_VERSION` separately in the Run_Directory metadata and run handle.
 5. THE Run_Store SHALL preserve observations in Sequence_Index order rather than sorting by commit hash string.
 6. THE CLI SHALL accept `--resume` to continue an interrupted run using cached observations (current default behavior made explicit).
 7. THE CLI SHALL accept `--force` to discard any existing cached observations and start a fresh run.

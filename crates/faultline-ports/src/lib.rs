@@ -1,10 +1,34 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use faultline_types::{
     AnalysisReport, AnalysisRequest, CheckedOutRevision, CommitId, FaultlineError, HistoryMode,
     IntegrationStrategy, PathChange, ProbeObservation, ProbeSpec, QueueEntry, Result,
     RevisionSequence, RevisionSpec, RunHandle,
 };
+
+/// Variables that bind Git to one particular repository, as listed by
+/// `git rev-parse --local-env-vars`. A commit hook, for example, exports them
+/// for its own repository, and an inherited `GIT_INDEX_FILE` would make a
+/// scratch checkout overwrite the user's index. `GIT_CONFIG_PARAMETERS` and
+/// `GIT_CONFIG_COUNT` stay inherited, as Git does for submodules: they carry
+/// settings such as credentials and `safe.directory`, not a location.
+/// The adapters also set `GIT_NO_REPLACE_OBJECTS=1` so a local replacement
+/// cannot change which tree a recorded object ID denotes.
+pub const REPOSITORY_GIT_VARIABLES: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
 
 pub trait HistoryPort {
     fn linearize(
@@ -21,6 +45,13 @@ pub trait HistoryPort {
 
     /// Derive owner from git-blame frequency (most-frequent committer in last 90 days).
     fn blame_frequency(&self, paths: &[String]) -> Result<HashMap<String, Option<String>>>;
+
+    /// Absolute top level of the repository whose revisions are probed, when
+    /// the adapter has resolved one. The caller's `repo_root` may be relative
+    /// or name a subdirectory, while probes run at the repository top level.
+    fn resolved_repo_root(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub trait CheckoutPort {

@@ -607,6 +607,7 @@ mod tests {
     impl RunStorePort for MockRunStore {
         fn prepare_run(&self, _request: &AnalysisRequest) -> faultline_types::Result<RunHandle> {
             Ok(RunHandle {
+                lease: None,
                 id: "mock-run".to_string(),
                 root: PathBuf::from("/tmp/mock-run"),
                 resumed: false,
@@ -838,6 +839,7 @@ mod tests {
     impl RunStorePort for CachedRunStore {
         fn prepare_run(&self, _request: &AnalysisRequest) -> faultline_types::Result<RunHandle> {
             Ok(RunHandle {
+                lease: None,
                 id: "resumed-run".to_string(),
                 root: PathBuf::from("/tmp/resumed-run"),
                 resumed: true,

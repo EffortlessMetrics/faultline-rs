@@ -27,19 +27,24 @@
 //! `?`. There is no panic; the test runner sees a `Result::Err` and
 //! reports the failure with the supplied message.
 
+// Resolve the error constructor here so fixture users do not need a direct
+// anyhow dependency. The assertion helpers also work with boxed test errors.
+#[doc(hidden)]
+pub use anyhow::anyhow as test_failure;
+
 /// Fail the test with the supplied message if the condition is false.
 #[macro_export]
 macro_rules! ensure {
     ($cond:expr $(,)?) => {
         if !$cond {
-            return Err(::anyhow::anyhow!(
+            return Err($crate::fallible::test_failure!(
                 concat!("ensure failed: ", stringify!($cond))
-            ));
+            ).into());
         }
     };
     ($cond:expr, $($arg:tt)+) => {
         if !$cond {
-            return Err(::anyhow::anyhow!($($arg)+));
+            return Err($crate::fallible::test_failure!($($arg)+).into());
         }
     };
 }
@@ -52,17 +57,17 @@ macro_rules! ensure_eq {
         let l = &$left;
         let r = &$right;
         if l != r {
-            return Err(::anyhow::anyhow!(
+            return Err($crate::fallible::test_failure!(
                 "ensure_eq failed: {} = {:?}, {} = {:?}",
                 stringify!($left), l, stringify!($right), r
-            ));
+            ).into());
         }
     }};
     ($left:expr, $right:expr, $($arg:tt)+) => {{
         let l = &$left;
         let r = &$right;
         if l != r {
-            return Err(::anyhow::anyhow!($($arg)+));
+            return Err($crate::fallible::test_failure!($($arg)+).into());
         }
     }};
 }

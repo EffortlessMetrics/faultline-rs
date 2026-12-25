@@ -1367,9 +1367,31 @@ fn run_inspect_run(run_dir: PathBuf, json: bool) -> Result<i32, Box<dyn std::err
     Ok(0)
 }
 
+// Keep untrusted paths and imported run IDs on a single terminal line.
+// JSON serialization separately preserves the original strings.
+fn comparison_text(value: &str) -> String {
+    let mut text = String::new();
+    for ch in value.chars() {
+        if ch.is_control() {
+            text.extend(ch.escape_debug());
+        } else {
+            text.push(ch);
+        }
+    }
+    text
+}
+
+fn comparison_paths(paths: &[String]) -> String {
+    paths
+        .iter()
+        .map(|path| comparison_text(path))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn print_run_comparison(cmp: &RunComparison) {
-    println!("left-run     {}", cmp.left_run_id);
-    println!("right-run    {}", cmp.right_run_id);
+    println!("left-run     {}", comparison_text(&cmp.left_run_id));
+    println!("right-run    {}", comparison_text(&cmp.right_run_id));
     println!(
         "outcome      {}",
         if cmp.outcome_changed {
@@ -1382,10 +1404,16 @@ fn print_run_comparison(cmp: &RunComparison) {
     println!("window       {:+}", cmp.window_width_delta);
     println!("probes-reused {}", cmp.probes_reused);
     if !cmp.suspect_paths_added.is_empty() {
-        println!("paths-added  {}", cmp.suspect_paths_added.join(", "));
+        println!(
+            "paths-added  {}",
+            comparison_paths(&cmp.suspect_paths_added)
+        );
     }
     if !cmp.suspect_paths_removed.is_empty() {
-        println!("paths-removed {}", cmp.suspect_paths_removed.join(", "));
+        println!(
+            "paths-removed {}",
+            comparison_paths(&cmp.suspect_paths_removed)
+        );
     }
     if !cmp.ambiguity_reasons_added.is_empty() {
         let reasons: Vec<String> = cmp

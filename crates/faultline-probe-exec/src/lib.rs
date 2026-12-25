@@ -1097,16 +1097,13 @@ pub fn format_probe_command(probe: &ProbeSpec) -> String {
 }
 
 fn build_command(probe: &ProbeSpec) -> Command {
-    match probe {
+    let (mut command, env) = match probe {
         ProbeSpec::Exec {
             program, args, env, ..
         } => {
             let mut cmd = Command::new(program);
             cmd.args(args);
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
-            cmd
+            (cmd, env)
         }
         ProbeSpec::Shell {
             shell, script, env, ..
@@ -1125,12 +1122,16 @@ fn build_command(probe: &ProbeSpec) -> Command {
             };
             let mut cmd = Command::new(program);
             cmd.args(args);
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
-            cmd
+            (cmd, env)
         }
+    };
+    for variable in faultline_ports::REPOSITORY_GIT_VARIABLES {
+        command.env_remove(variable);
     }
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    // Operator-supplied settings take precedence over inherited defaults.
+    command.envs(env.iter().map(|(key, value)| (key, value)));
+    command
 }
 
 pub fn classify(

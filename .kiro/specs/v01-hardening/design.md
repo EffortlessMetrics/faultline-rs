@@ -10,10 +10,10 @@ This document specifies only what changes relative to the existing codebase. It 
 
 1. **Remove `edge_refine_threshold`** — the field exists in `SearchPolicy` but is unused. Rather than implement edge refinement for v0.1, remove the dead field to keep the contract honest.
 2. **Add `MaxProbesExhausted` ambiguity reason** — when the probe budget runs out before convergence, the engine currently stops silently. A new `AmbiguityReason` variant makes this explicit.
-3. **Add `schema_version` to `AnalysisReport`** — freeze at `"0.1.0"` so future readers can detect format incompatibilities.
+3. **Add `schema_version` to `AnalysisReport`** — use `ANALYSIS_REPORT_SCHEMA_VERSION` so future readers can detect format incompatibilities.
 4. **Sequence-indexed observations owned by app/store** — add a `sequence_index: u64` field to `ProbeObservation`. The app layer assigns sequence indices as probes are executed; the store persists them in order. The localization engine consumes and respects observation order but does not own index assignment. This ensures sequence order survives resume, rerender, and export paths.
 5. **Atomic persistence** — all `FileRunStore` writes use temp-file-plus-rename to prevent corruption from interrupted writes.
-6. **Lock file for single-writer** — a `.lock` file in the run directory prevents concurrent invocations from corrupting shared state. This is a local-machine-only, best-effort guard — not a distributed lock. PID liveness checks are platform-specific; stale PID reuse is rare but possible.
+6. **Single writer per fingerprint** — an operating-system lock beside the run directory protects local writers during preparation, updates and fresh starts.
 7. **Real Git fixture harness** — `faultline-fixtures` gains a `GitRepoBuilder` that creates real temporary Git repos with real commits for adapter-level testing.
 8. **OperatorCode-based exit codes** — the CLI maps outcome types to distinct exit codes instead of using 0/2 for everything.
 9. **Signal-aware probe metadata** — on Unix, capture signal number as observation metadata (`signal_number` field on `ProbeObservation`). Signal termination is NOT promoted to an `AmbiguityReason` variant — the ambiguity it creates is already represented by the `Indeterminate` classification. Signal info is rendered as a diagnostic badge in HTML/logs.
@@ -92,7 +92,7 @@ impl Default for SearchPolicy {
 
 ```rust
 pub struct AnalysisReport {
-    pub schema_version: String,  // NEW: "0.1.0"
+    pub schema_version: String,  // ANALYSIS_REPORT_SCHEMA_VERSION
     // ... all existing fields unchanged ...
 }
 ```
@@ -109,14 +109,19 @@ pub struct ProbeObservation {
 }
 ```
 
-**`RunHandle`**: Add version metadata.
+**`RunHandle`** carries version metadata and an optional process-local lease.
+A successful `prepare_run` issues a new lease, even when the same store
+already holds the file lock. Cloning the handle preserves authority.
+Serialization omits the lease so loading a prior run cannot authorize writes.
 
 ```rust
 pub struct RunHandle {
+    #[serde(skip)]
+    pub lease: Option<RunLease>,
     pub id: String,
     pub root: PathBuf,
     pub resumed: bool,
-    pub schema_version: String,  // NEW: "0.1.0"
+    pub schema_version: String,  // ANALYSIS_REPORT_SCHEMA_VERSION
     pub tool_version: String,    // NEW: from Cargo.toml
 }
 ```
@@ -152,28 +157,11 @@ impl LocalizationSession {
 
 ### 5. faultline-git — Changes
 
-**Environment validation on construction**:
+`GitAdapter::new` checks that Git is available, resolves the working tree root with `git rev-parse` and prepares the scratch directory there. Repository-specific Git environment variables inherited from the caller cannot select a different working tree. The adapter rejects symlinks in place of `.faultline` or `scratch`.
 
-```rust
-impl GitAdapter {
-    pub fn new(repo_root: impl Into<PathBuf>) -> Result<Self> {
-        let repo_root = repo_root.into();
-        // NEW: verify git is on PATH
-        Self::verify_git_available()?;
-        // NEW: verify repo_root is a git repo
-        Self::verify_git_repo(&repo_root)?;
-        // NEW: clean stale worktrees
-        let scratch_root = repo_root.join(".faultline").join("scratch");
-        Self::cleanup_stale_worktrees(&scratch_root)?;
-        fs::create_dir_all(&scratch_root)?;
-        Ok(Self { repo_root, scratch_root })
-    }
-}
-```
+**Checkout ownership** starts with an exclusively created, locked `.owner` record and a unique empty reservation under `.faultline/scratch/`. After registration, the adapter writes a matching `faultline-owner` file in the per-worktree Git admin directory. The issuing adapter and its clones share the live checkout list. They remove registered worktrees through Git. If Git refuses, the files and record remain for inspection with `git worktree list --porcelain`. Only an empty reservation can be removed directly.
 
-**Stale worktree cleanup**: On construction, scan `.faultline/scratch/` for existing directories and remove them via `git worktree remove --force` with fallback to `fs::remove_dir_all`. Log warnings on failure but do not error.
-
-**Cleanup resilience**: `cleanup_checkout` already has a two-tier fallback. Add a warning log when both tiers fail, and ensure `Ok(())` is returned so the original probe result is not masked (Requirement 4.6).
+**Crash recovery** requires the generated directory name, a matching record, an available OS lock and an age beyond the maximum probe timeout plus one hour. The record must match the private registration file before Git is asked to remove the checkout. Moving a worktree leaves that registration with the moved worktree. Startup leaves unknown directories, legacy markers, recent records and locked checkouts alone. This protects independent local investigations. It does not sandbox trusted probe commands or other filesystem writers.
 
 ### 6. faultline-probe-exec — Changes
 
@@ -212,26 +200,9 @@ The truncation limit is configurable via `ProbeSpec` (add `output_truncation_byt
 
 ### 7. faultline-store — Changes
 
-**Atomic writes**: All `fs::write` calls are replaced with write-to-temp-then-rename:
+**Atomic writes** use a unique `tempfile::NamedTempFile` in the destination directory. `persist` replaces the target only after the full write. Each failed writer removes only its own temporary file. For a new `.gitignore`, `persist_noclobber` installs complete rules while preserving an existing file.
 
-```rust
-fn atomic_write(target: &Path, content: &[u8]) -> Result<()> {
-    let tmp = target.with_extension("tmp");
-    fs::write(&tmp, content)?;
-    fs::rename(&tmp, target)?;
-    Ok(())
-}
-```
-
-**Lock file**: `prepare_run` creates a `.lock` file in the run directory. If the lock file exists and is held by another process, return an error. The lock is released on `save_report` or on drop.
-
-```rust
-// Lock file path: {run_root}/.lock
-// Contains: PID + timestamp
-// Check: if .lock exists, read PID, check if process is alive
-//   - alive → error "another process is using this run"
-//   - dead → stale lock, remove and proceed
-```
+**Lock lifetime** extends from `prepare_run` to a successful `save_report`, last owner drop or process exit. A failed initial setup releases its acquisition. See [lock file semantics](#lock-file-semantics).
 
 **`load_report`**: New method reads `report.json` from the run directory.
 
@@ -346,7 +317,7 @@ pub struct FixtureRepo {
 | Type | Field | Change |
 |------|-------|--------|
 | `SearchPolicy` | `edge_refine_threshold` | REMOVED |
-| `AnalysisReport` | `schema_version` | ADDED (`String`, default `"0.1.0"`) |
+| `AnalysisReport` | `schema_version` | `String`, default `ANALYSIS_REPORT_SCHEMA_VERSION` |
 | `ProbeObservation` | `sequence_index` | ADDED (`u64`) |
 | `ProbeObservation` | `signal_number` | ADDED (`Option<i32>`) |
 | `ProbeObservation` | `probe_command` | ADDED (`String`) |
@@ -358,8 +329,9 @@ pub struct FixtureRepo {
 ### Filesystem Layout Changes
 
 ```
+.faultline/runs/{fingerprint}.lock  # Persistent file for the OS lock
 .faultline/runs/{fingerprint}/
-├── .lock                    # NEW: single-writer lock file (PID + timestamp)
+├── .lock                    # Diagnostic PID and timestamp
 ├── request.json
 ├── observations.json        # CHANGED: ordered by sequence_index, not commit hash
 ├── report.json              # CHANGED: includes schema_version
@@ -480,7 +452,7 @@ The following properties were derived from the 9 hardening requirements by analy
 | Git Adapter | `git` binary not found on PATH | Return `FaultlineError::Git("git binary not found on PATH")` |
 | Git Adapter | Stale worktree cleanup fails | Log warning, continue (do not error) |
 | Store | Lock file held by another process | Return `FaultlineError::Store("run locked by process {pid}")` |
-| Store | Lock file held by dead process | Remove stale lock, proceed normally |
+| Store | Leftover PID after process exit | Acquire the OS lock and replace the owner record |
 | Store | Atomic rename fails | Return `FaultlineError::Io` (temp file left for manual cleanup) |
 | Probe | Signal termination (Unix) | Classify as `Indeterminate`, set `signal_number` (metadata only, not AmbiguityReason) |
 | Probe | Output exceeds truncation limit | Truncate in observation, save full to log file |
@@ -491,15 +463,9 @@ The following properties were derived from the 9 hardening requirements by analy
 
 ### Lock File Semantics
 
-The lock file uses a simple PID-based scheme:
+The OS grants exclusive access to the stable sibling file on a local filesystem. There is no PID liveness test. A second store in the same process competes under the same rules as a second process. Clones of one store share the lock and serialize read-modify-write operations. A completed report releases ownership. A failed write leaves the owner able to retry until the store is dropped.
 
-1. **Acquire**: Write `{pid}\n{timestamp}` to `.lock`. If file exists, read PID and check if process is alive.
-   - Process alive → return error
-   - Process dead → stale lock, remove and re-acquire
-2. **Release**: Delete `.lock` file.
-3. **Crash recovery**: Next invocation detects stale lock via dead PID check.
-
-This is not a distributed lock — it protects against concurrent local invocations only, which is sufficient for a local-first tool. PID liveness checks are platform-specific (Unix uses `kill(pid, 0)`, Windows would need a different approach). Stale PID reuse is rare but theoretically possible. The lock is documented as best-effort.
+Fresh runs keep this lock across deletion and re-creation of their own directory. Different fingerprints can run concurrently. The guard does not serialize a whole repository or coordinate distributed writers. Do not run an older PID-only writer against the same store at the same time.
 
 ### CLI Flag Mutual Exclusion
 
@@ -569,12 +535,12 @@ The hardening test suite continues the dual strategy from v01-release-train:
 | Scenario | Crate | Description |
 |----------|-------|-------------|
 | GitAdapter rejects non-repo path | `faultline-git` | Temp dir without `.git`, verify error |
-| GitAdapter cleans stale worktrees | `faultline-git` | Create stale dir in scratch, construct adapter, verify cleaned |
+| GitAdapter reclaims only abandoned worktrees | `faultline-git` | Verify unknown directories, locked checkouts and expired records separately |
 | Cleanup returns Ok on missing dir | `faultline-git` | Call cleanup on non-existent path, verify Ok(()) |
 | Signal termination detection | `faultline-probe-exec` | Kill child with signal, verify `signal_number` set |
 | Output truncation | `faultline-probe-exec` | Probe producing >64KiB output, verify truncation |
 | Lock file prevents concurrent run | `faultline-store` | Create lock, attempt prepare_run, verify error |
-| Stale lock file cleaned | `faultline-store` | Create lock with dead PID, attempt prepare_run, verify success |
+| Stale owner record ignored | `faultline-store` | Leave a diagnostic PID behind, verify a free OS lock can be acquired |
 | Atomic write survives | `faultline-store` | Write observation, verify file content correct |
 
 ### Unit Test Plan — CLI

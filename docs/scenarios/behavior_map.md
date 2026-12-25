@@ -25,6 +25,13 @@ Requirement numbers are scoped to their section: each section maps a different r
 | 3.8 Probe count respects max_probes | [ADR-0001](../adr/0001-hexagonal-architecture.md) | `prop_probe_count_respects_max_probes` | `max_probes in 1..=10`, mock ports | — |
 | 3.9 FirstBad requires direct evidence | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_first_bad_requires_direct_evidence` | `n in 2..=20`, `i_frac` | — |
 
+## Owner hints
+
+| Requirement | ADR/Explanation | BDD Scenario | Fixture/Harness | Artifact/Output |
+|-------------|----------------|--------------|-----------------|-----------------|
+| 1.3 Directory ownership | [Architecture](../architecture.md) | `codeowners_directory_without_trailing_slash_owns_its_contents` | CODEOWNERS with directory and file lines | Matching paths inherit owner |
+| 1.4 Recent history | [Architecture](../architecture.md) | `blame_frequency_identifies_the_omitted_octopus_parent_across_the_cutoff`, `blame_frequency_matches_a_separate_log_for_each_path`, `blame_frequency_breaks_ties_by_name`, `blame_frequency_accepts_more_paths_than_a_command_line_holds` | Real Git history with ties and large path sets | Per-path owner hints |
+
 ## Surface Analysis Requirements
 
 | Requirement | ADR/Explanation | BDD Scenario | Fixture/Harness | Artifact/Output |
@@ -45,6 +52,7 @@ Requirement numbers are scoped to their section: each section maps a different r
 | 7.2 HTML content completeness | [Architecture](../architecture.md) | `prop_html_contains_required_data`, `html_contains_run_id` | `arb_analysis_report()`, sample report | `index.html` |
 | 7.3 HTML self-contained | [Architecture](../architecture.md) | `prop_html_is_self_contained`, `html_has_no_external_dependencies` | `arb_analysis_report()`, sample report | `index.html` |
 | 7.5 HTML escaping | [Architecture](../architecture.md) | `prop_html_escaping_correctness`, `escape_html_replaces_special_chars` | Arbitrary strings, XSS input | — |
+| 17.3 Compare runs | [Architecture](../architecture.md) | `cli_diff_runs_escapes_control_characters_only_in_text`, `cli_diff_runs_loads_from_report_json_file_path` | Two local reports with added and removed filenames | Single-line path display and lossless JSON |
 
 ## Repo Operating System Requirements
 
