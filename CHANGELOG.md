@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- SARIF identifies the version of the exporter independently of the input report schema.
+- The shared crates.io README links to the release documentation from every package page.
+
 ## 0.1.0 — 2026-12-25
 
 The 0.1.0 candidate adds `faultline-rs queue diagnose` and `queue verify` for

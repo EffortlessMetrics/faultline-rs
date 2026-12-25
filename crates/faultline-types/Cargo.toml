@@ -16,7 +16,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 schemars.workspace = true
 regex.workspace = true
-faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
+faultline-codes = { path = "../faultline-codes", version = "0.2.0" }
 
 [dev-dependencies]
 proptest.workspace = true

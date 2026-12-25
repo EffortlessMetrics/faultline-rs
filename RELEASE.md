@@ -1,14 +1,14 @@
 # Releasing faultline-rs
 
-The [0.1.0 controller](https://github.com/EffortlessMetrics/faultline-rs/issues/122)
+The [0.2.0 controller](https://github.com/EffortlessMetrics/faultline-rs/issues/124)
 records scope, publication authority and live status. Check the controller,
 current reviewers, open PRs, workflow runs, remote tags and registry before
 acting. Leave the [production shadow pilot](https://github.com/EffortlessMetrics/faultline-rs/issues/121)
 disabled. A qualification run alone never authorizes publication.
 
-## Fresh 0.1.0 release plan
+## Fresh 0.2.0 release plan
 
-The [plan](.github/release-0.1.0.json) takes all 15 public packages from
+The [plan](.github/release-0.2.0.json) takes all 15 public packages from
 one reviewed source commit. There are no earlier-version anchors. In the
 controller's dependency order the packages are
 
@@ -57,7 +57,7 @@ uvx --from jactionlint==2.5.0 jactionlint --config-file .github/jactionlint.yaml
   against the version in the workspace. Keep the [changelog](CHANGELOG.md)
   dated and review any changes to public output or CLI behavior.
 - `release-compat` checks `faultline-types`, `faultline-codes` and
-  `faultline-ports` against the registry. The 0.1.0 minor bump is a pre-1.0
+  `faultline-ports` against the registry. The 0.2.0 minor bump is a pre-1.0
   compatibility boundary. `release-check` also runs `cargo deny check` and
   `cargo audit`. Resolve failures under [maintainer policy](MAINTAINERS.md).
   Property test failures require human review.
@@ -99,7 +99,7 @@ python3 .github/scripts/release.py preflight
 ```
 
 The helper preserves a previous package cache separately. The anchors step
-has no downloads for 0.1.0. Normal build verification stays enabled for the
+has no downloads for 0.2.0. Normal build verification stays enabled for the
 multi-package build and dry-run. Inspect the resulting files under
 `target/package/`. A dry-run warning about an occupied version cannot establish
 its identity.
@@ -113,8 +113,8 @@ publication is underway and that `HEAD` is still the exact qualified tip of
 `origin/main`. Create one annotated tag on that commit and push only its ref.
 
 ```bash
-git tag -a faultline-rs-v0.1.0 "$qualified_commit" -m "faultline-rs 0.1.0"
-git push origin refs/tags/faultline-rs-v0.1.0
+git tag -a faultline-rs-v0.2.0 "$qualified_commit" -m "faultline-rs 0.2.0"
+git push origin refs/tags/faultline-rs-v0.2.0
 ```
 
 Record the tag object, peeled commit and tree, and workflow run. The push
@@ -162,25 +162,35 @@ already available and no registry credentials.
 verify_dir=$(mktemp -d) || exit 1
 cd "$verify_dir" || exit 1
 export CARGO_HOME="$verify_dir/cargo"
-cargo install faultline-rs --version =0.1.0 --registry crates-io --locked --jobs 1 --root "$verify_dir/install" || exit 1
+cargo install faultline-rs --version =0.2.0 --registry crates-io --locked --jobs 1 --root "$verify_dir/install" || exit 1
 cli="$verify_dir/install/bin/faultline-rs"
-test "$("$cli" --version)" = "faultline-rs 0.1.0" || exit 1
+test "$("$cli" --version)" = "faultline-rs 0.2.0" || exit 1
 "$cli" --help
 "$cli" queue --help
 export PATH="$verify_dir/install/bin:$PATH"
 ```
 
-Require `faultline-rs 0.1.0` and both queue subcommands. Run the
+Require `faultline-rs 0.2.0` and both queue subcommands. Run the
 [first investigation](docs/book/src/tutorials/first-run.md) on a known
 regression. Count cold, warm and forced executions. Repeat the queue example
 and change the failed commit to a different tree to confirm refusal. Validate
 the JSON against [the four schemas](docs/book/src/reference/artifact-schema.md)
-and record actual exit codes and command paths.
+and record actual exit codes and command paths. Inspect the rendered README
+on all 15 package pages and follow the links to the tagged documentation.
 
 Create the GitHub Release for the existing verified tag only after the registry
 and executable checks pass. Include changes, limits and receipts. Reconcile
 the controller and any affected issues. Keep live availability on the release
 and controller so status changes never require moving the tag.
+
+## Published 0.1.0
+
+[PR #123](https://github.com/EffortlessMetrics/faultline-rs/pull/123) shipped
+the [15-package plan](.github/release-0.1.0.json) at commit
+`224fa467583899e615fd162d7e6f45642dc6fbb2`. The annotated tag
+`faultline-rs-v0.1.0` has object ID `6a6000fc57ee4763355dbee11bb1f7346827bebc`.
+See [#122](https://github.com/EffortlessMetrics/faultline-rs/issues/122) for
+the immutable checksums and independent installation results.
 
 ## Historical 0.0.1 release
 
@@ -196,7 +206,7 @@ closes that campaign. Preserve both annotated tags.
 | `faultline-rs-v0.0.1` | `12a90fe9fc3598b8a60693a6ac11f2a938863757` | `f6d2ddf47c0ef1ae994751e15c80731d4c9c5895` |
 
 Do not rerun the old workflow, publish the obsolete CLI name, or reuse old
-archives as 0.1.0 evidence. The [original recovery record](https://github.com/EffortlessMetrics/faultline-rs/issues/52#issuecomment-6191064907)
+archives as 0.2.0 evidence. The [original recovery record](https://github.com/EffortlessMetrics/faultline-rs/issues/52#issuecomment-6191064907)
 is historical.
 
 ## Version Bump
@@ -205,7 +215,7 @@ faultline-rs uses a single workspace version in the root `Cargo.toml`:
 
 ```toml
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 ```
 
 For a subsequent release, follow these steps.
@@ -221,8 +231,8 @@ For a subsequent release, follow these steps.
 
 ### Versioning Policy
 
-- Patch bump (`0.1.x`): bug fixes, documentation, internal refactors with no public API changes.
-- Minor bump (`0.x.0`): new features, new crates, additive public API changes. For pre-1.0 crates, a `0.x.0` increment is the compatibility boundary for breaking changes: moving from `0.0.1` to `0.1.0` allows breaking changes relative to the published `0.0.1` API.
+- Patch bump (`0.2.x`): bug fixes, documentation, internal refactors with no public API changes.
+- Minor bump (`0.x.0`): new features, new crates, additive public API changes. For pre-1.0 crates, a `0.x.0` increment is the compatibility boundary for breaking changes: moving from `0.1.0` to `0.2.0` allows breaking changes relative to the published `0.1.0` API.
 - Major bump (`x.0.0`): breaking public API changes once the crate is at `1.0.0` or later, schema incompatibilities.
 
 Public API surface for semver purposes: `faultline-types`, `faultline-codes`, `faultline-ports`, and the CLI flag set. `cargo xtask release-compat` runs the same semver check in pull-request CI so an incompatible public API change is detected before merge.

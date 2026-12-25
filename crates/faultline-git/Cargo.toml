@@ -11,13 +11,13 @@ readme.workspace = true
 description = "Git history and disposable worktree adapters for faultline"
 
 [dependencies]
-faultline-ports = { path = "../faultline-ports", version = "0.1.0" }
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
+faultline-ports = { path = "../faultline-ports", version = "0.2.0" }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
 
 [dev-dependencies]
-faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
+faultline-codes = { path = "../faultline-codes", version = "0.2.0" }
 faultline-fixtures = { path = "../faultline-fixtures" }
-faultline-localization = { path = "../faultline-localization", version = "0.1.0" }
+faultline-localization = { path = "../faultline-localization", version = "0.2.0" }
 proptest = { workspace = true }
 tempfile = "3"
 

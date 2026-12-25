@@ -12,8 +12,8 @@ description = "JSON, HTML and Markdown rendering for faultline analysis reports"
 
 [dependencies]
 serde_json.workspace = true
-faultline-types = { path = "../faultline-types", version = "0.1.0" }
-faultline-codes = { path = "../faultline-codes", version = "0.1.0" }
+faultline-types = { path = "../faultline-types", version = "0.2.0" }
+faultline-codes = { path = "../faultline-codes", version = "0.2.0" }
 
 [dev-dependencies]
 proptest.workspace = true

@@ -73,7 +73,7 @@ fn build_run(report: &AnalysisReport) -> SarifRun {
         tool: SarifTool {
             driver: SarifToolDriver {
                 name: "faultline".to_string(),
-                version: report.schema_version.clone(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
             },
         },
         results: {
@@ -238,7 +238,10 @@ mod tests {
                 .is_some_and(|text| text.contains("sarif-schema-2.1.0"))
         );
         assert_eq!(v["runs"][0]["tool"]["driver"]["name"], "faultline");
-        assert_eq!(v["runs"][0]["tool"]["driver"]["version"], "0.1.0");
+        assert_eq!(
+            v["runs"][0]["tool"]["driver"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
         assert_eq!(v["runs"][0]["results"][0]["level"], "error");
         assert!(
             v["runs"][0]["results"][0]["message"]["text"]

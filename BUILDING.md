@@ -1,7 +1,7 @@
 # Build faultline-rs from source
 
-Use this path to test a checkout. To use the exact 0.1.0 registry package, see
-[Get started](README.md#get-started) and check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/122).
+Use this path to test a checkout. To use the exact 0.2.0 registry package, see
+[Get started](README.md#get-started) and check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/124).
 
 You need Git and Rust 1.93 or newer. See [rustup](https://rustup.rs/) if Rust is
 not installed. For queues, check that `git merge-tree -h` lists `--write-tree`.
@@ -19,7 +19,7 @@ target/release/faultline-rs queue --help
 ```
 
 The clone starts on the default branch. For a release rebuild, check out the
-verified `faultline-rs-v0.1.0` tag before building once it is available. Release
+verified `faultline-rs-v0.2.0` tag before building once it is available. Release
 CI uses Rust 1.93.1. Use `target/release/faultline-rs.exe` on Windows.
 
 Use the absolute path to that binary when following the
