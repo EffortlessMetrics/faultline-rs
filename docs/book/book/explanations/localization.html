@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-bf698eba.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -207,6 +207,20 @@
 <li>No skipped, indeterminate, or unobserved commits exist between them</li>
 </ul>
 <p>This means the upper commit is the exact first-bad commit. Confidence is <strong>high</strong> (score 90).</p>
+<h4 id="what-a-firstbad-claim-rests-on"><a class="header" href="#what-a-firstbad-claim-rests-on">What a <code>FirstBad</code> claim rests on</a></h4>
+<p>Binary narrowing stops as soon as the tightest observed pass/fail pair is adjacent, so on its own it cannot see a failure that a later commit repairs or an earlier failure masked by a passing revision. <code>FirstBad</code> therefore carries an explicit <code>basis</code> that states what was observed and what remains unexamined:</p>
+<ul>
+<li><code>observed_adjacent { unexamined: N }</code> — the reported last-good/first-bad pair was directly observed; <code>N</code> revisions in the sequence were never probed, so no claim is made outside the observed interval. This is the cheap default.</li>
+<li><code>sampled_no_contradiction { probed: P, unexamined: N }</code> — bounded verification spent <code>P</code> probes without finding a contradiction. <code>N</code> revisions remain unexamined; failing to find a repair does <strong>not</strong> prove its absence. Finding a contradiction instead yields <code>SuspectWindow</code> / <code>Inconclusive</code> with <code>NonMonotonicEvidence</code> and low confidence.</li>
+<li><code>exhaustive</code> — every revision in the supplied sequence was observed and no non-monotonic contradiction was found. This establishes the pass/fail/skip pattern for this predicate over these linear states, not arbitrary interactions between changes.</li>
+</ul>
+<p>Verification modes are explicit and opt-in:</p>
+<ul>
+<li><code>--monotonicity off</code> (default) is the cheap path.</li>
+<li><code>--monotonicity sample</code> (or <code>--verify-monotonicity</code>) spends up to 8 extra probes in the unobserved tail; <code>sample:N</code> sets an explicit budget.</li>
+<li><code>--monotonicity exhaustive</code> observes every unobserved revision until none remain or <code>max_probes</code> is reached. If the budget cuts the scan short, the basis remains <code>sampled_no_contradiction</code> with the unexamined count; it is never reported as exhaustive.</li>
+</ul>
+<p>Confidence describes the evidence for the reported pair, not the absence of other faults. More expensive investigation should be driven by evidence, requested guarantees, or explicit policy budgets.</p>
 <h3 id="suspectwindow"><a class="header" href="#suspectwindow">SuspectWindow</a></h3>
 <p>The algorithm found a pass/fail boundary, but there is ambiguity within the window. Reasons include:</p>
 <ul>

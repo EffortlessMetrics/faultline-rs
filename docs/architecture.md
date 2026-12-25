@@ -2,35 +2,31 @@
 
 ## High-level shape
 
-faultline follows a hexagonal (ports-and-adapters) architecture. Four pure domain crates own all business logic. Four port traits define the outbound boundary. Six infrastructure adapters implement those ports or provide export functionality. One shared infrastructure helper crate (`faultline-loader`) provides report loading for entry-point crates. One application crate orchestrates the use-case lifecycle. One CLI crate provides the operator entry point.
+Faultline uses a ports-and-adapters architecture. Its public surface includes
+one CLI, two application crates, four domain crates, a crate defining five
+ports, six adapters and a shared report loader. The [crate map](crate-map.md)
+lists the dependencies and three private workspace members.
 
 ```text
-faultline-rs (+reproduce, +diff-runs, +export-markdown)
-    |
-    v
-faultline-app  -----------------------------.
-    |                                       |
-    | uses                                  | calls through ports
-    v                                       v
-faultline-localization                HistoryPort (+codeowners, +blame)
-faultline-surface                     CheckoutPort
-faultline-types                       ProbePort
-faultline-codes                       RunStorePort
+faultline-rs
+  ├─ faultline-queue ──► faultline-app
+  ├─ faultline-app
+  └─ faultline-loader
 
-Adapters (6):
-- faultline-git        (git CLI: history + checkout + CODEOWNERS + blame)
-- faultline-probe-exec (process execution)
-- faultline-store      (filesystem-backed run store)
-- faultline-render     (JSON + HTML + Markdown)
-- faultline-sarif      (SARIF v2.1.0 export)
-- faultline-junit      (JUnit XML export)
-
-Shared infrastructure helper:
-- faultline-loader     (report file resolution + loading for CLI and xtask)
-
-Testing utility:
-- faultline-fixtures   (BDD harness + arbitrary generators — not an adapter)
+Domain        faultline-localization, faultline-surface, faultline-types, faultline-codes
+Ports         faultline-ports
+Git adapter   faultline-git         HistoryPort, CheckoutPort, QueueIntegrationPort
+Execution     faultline-probe-exec  ProbePort
+Persistence   faultline-store       RunStorePort
+Reports       faultline-render, faultline-sarif, faultline-junit
 ```
+
+A history search asks Git for a revision sequence. A queue search supplies
+the baseline plus one cumulative state per ordered entry. It can therefore
+use the same localization engine across squash, merge and rebase histories.
+The queue controller checks reproduction, tests isolated changes and subsets,
+then verifies the kept entries. It has no port for mutating an external queue.
+See [queue recovery](sdlc/merge-queue-recovery.md).
 
 ## Crate boundaries
 
@@ -47,13 +43,13 @@ Testing utility:
 
 | Crate | Responsibility |
 |-------|---------------|
-| `faultline-ports` | Four outbound port traits: `HistoryPort` (linearize history, compute diffs, parse CODEOWNERS, derive blame-frequency owner hints), `CheckoutPort` (create/destroy worktrees), `ProbePort` (run predicates), `RunStorePort` (persist observations and reports). |
+| `faultline-ports` | Five outbound port traits include `HistoryPort` (linearize history, compute diffs, parse CODEOWNERS, derive blame-frequency owner hints), `CheckoutPort` (create/destroy worktrees), `ProbePort` (run predicates), `RunStorePort` (persist observations and reports) and `QueueIntegrationPort` (materialize queues and resolve commit trees). |
 
 ### Adapters (infrastructure — six total)
 
 | Crate | Responsibility |
 |-------|---------------|
-| `faultline-git` | Implements `HistoryPort` (including CODEOWNERS parsing and blame-frequency owner hints) and `CheckoutPort` by shelling out to the system `git` binary. Manages disposable linked worktrees under `.faultline/scratch/`. |
+| `faultline-git` | Implements `HistoryPort` (including CODEOWNERS parsing and blame-frequency owner hints), `CheckoutPort` and `QueueIntegrationPort` by shelling out to the system `git` binary. Manages disposable linked worktrees under `.faultline/scratch/`. |
 | `faultline-probe-exec` | Implements `ProbePort`. Spawns the operator's predicate command, captures stdout/stderr, enforces timeouts, classifies exit codes. |
 | `faultline-store` | Implements `RunStorePort`. Filesystem-backed persistence under `.faultline/runs/{fingerprint}/` with `request.json`, `observations.json`, and `report.json`. |
 | `faultline-render` | Writes `analysis.json` (canonical JSON artifact), `index.html` (self-contained HTML report with ranked suspect surface), and Markdown dossier from an `AnalysisReport`. |
@@ -71,22 +67,25 @@ Testing utility:
 | Crate | Responsibility |
 |-------|---------------|
 | `faultline-app` | Use-case orchestration. Wires port implementations, drives the localization loop (linearize → validate boundaries → binary narrow → produce report) with flake retry support, generates reproduction capsules, populates ranked suspect surface, and enforces policy (max probes, boundary validation). |
+| `faultline-queue` | Uses `FaultlineApp` to search queue prefixes. Requires evidence of failed-tree fidelity for recovery, accounts for reused checks and fresh executions, and validates proposed partitions. |
 
 ### Entry point
 
 | Crate | Responsibility |
 |-------|---------------|
-| `faultline-rs` | Operator-facing CLI via clap. Parses arguments (including `--retries`, `--stability-threshold`, `--markdown`), constructs adapters, invokes `FaultlineApp::localize`, renders artifacts, prints summary. Subcommands: `reproduce`, `diff-runs`, `export-markdown`. Exit 0 on success, exit 2 on error. |
+| `faultline-rs` | Parses the request, wires adapters and runs localization or `queue diagnose` and `queue verify`. Report tools include `reproduce`, `diff-runs`, `inspect-run`, `export-markdown` and `bundle`. See [exit codes](book/src/reference/exit-codes.md). |
 
 ### Testing utility
 
 | Crate | Responsibility |
 |-------|---------------|
 | `faultline-fixtures` | Testing utility crate (not an infrastructure adapter). Provides fixture builders for BDD-style test scenarios, `RevisionSequenceBuilder` for constructing synthetic revision sequences without real Git repos, arbitrary generators (`proptest` strategies) for all domain types, and a secret-pattern fixture corpus for redaction testing. Used as a `dev-dependency` by other crates. |
+| `faultline-qual` | Private integration tests drive real Git histories, queue reconstructions and subprocesses through the application and adapters. |
+| `xtask` | Private tooling for tests, policy, exports, schema checks and release gates. |
 
 ## Two-tier artifact model
 
-faultline uses a two-tier artifact model that separates internal persistence from shareable output:
+History searches separate internal persistence from shareable output.
 
 | Tier | File | Location | Purpose |
 |------|------|----------|---------|
@@ -95,7 +94,12 @@ faultline uses a two-tier artifact model that separates internal persistence fro
 
 Additional shareable artifacts produced at render/export time: `index.html`, `dossier.md`, SARIF output, JUnit XML output.
 
-### Architectural invariant: redaction boundary
+Queue commands write a recovery report or verification artifact to the
+requested path. The CLI applies redaction to report copies after computing
+evidence identity. Preserve the original manifest securely for verification.
+See the [artifact contracts](book/src/reference/artifact-schema.md).
+
+### Redaction boundary
 
 > **Run_Store contents are always unredacted. Shareable_Artifacts are redacted projections produced at render/export time.**
 
@@ -117,7 +121,7 @@ Before unification, CLI commands loaded `report.json` (internal tier) while xtas
 
 | Command | Report Resolution |
 |---------|-------------------|
-| `faultline-rs` (localize) | N/A (generates report) |
+| `faultline-rs` | Parses the request, wires adapters and runs localization or `queue diagnose` and `queue verify`. Report tools include `reproduce`, `diff-runs`, `inspect-run`, `export-markdown` and `bundle`. See [exit codes](book/src/reference/exit-codes.md). |
 | `faultline-rs reproduce` | Shared Report_Locator |
 | `faultline-rs export-markdown` | Shared Report_Locator |
 | `faultline-rs diff-runs` | Shared Report_Locator (direct file) |

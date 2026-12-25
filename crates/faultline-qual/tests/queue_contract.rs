@@ -12,7 +12,7 @@ use faultline_qual::CountingProbe;
 use faultline_queue::{
     FidelityStatus, NamedCheck, QUEUE_REQUEST_SCHEMA_VERSION, QueueController,
     QueueDiagnosisPolicy, QueueDiagnosisRequest, QueueDiagnosisStatus, RecoveryOutcome,
-    RecoveryPlanDecision, ReproductionAssessment, SuppliedObservation,
+    RecoveryPlanDecision, RecoveryVerification, ReproductionAssessment, SuppliedObservation,
 };
 use faultline_types::{CommitId, IntegrationStrategy, ProbeSpec, SearchPolicy, ShellKind};
 use std::process::Command;
@@ -191,6 +191,37 @@ fn fidelity_mismatch_and_missing_expected_commit_refuse_attribution() {
     assert_eq!(report.diagnosis.status, QueueDiagnosisStatus::Complete);
     assert!(executions > 0);
     assert_eq!(report.plan.decision, RecoveryPlanDecision::Refused);
+}
+
+#[test]
+fn standalone_plan_cannot_override_failed_queue_fidelity() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let raw_tree = git.tree_id(&full_head(&fixture, &git))?;
+    let probe = CountingProbe::new(ExecProbeAdapter);
+    let controller = QueueController::new(&git, &git, &probe, &git);
+    for expected in [
+        None,
+        Some(fixture.base.clone()),
+        Some(raw_tree),
+        Some(CommitId("a".repeat(40))),
+    ] {
+        let request = base_request(&fixture, vec![check(platform_shell(), None)], expected);
+        let mut plan = controller.recover(&request)?.plan;
+        assert_eq!(plan.decision, RecoveryPlanDecision::Refused);
+        // This partition really would pass, but the failed queue is unverified.
+        plan.decision = RecoveryPlanDecision::Proposed;
+        plan.quarantined_entries = vec!["pr-00".into()];
+        plan.kept_entries = vec!["pr-01".into()];
+        plan.reasons.clear();
+        assert!(matches!(
+            controller.verify_recovery(&request, &plan)?,
+            RecoveryVerification::Failed { checks, .. } if checks.is_empty()
+        ));
+    }
+    assert_eq!(probe.executions(), 0);
+    Ok(())
 }
 
 #[test]
@@ -522,4 +553,299 @@ fn check_fingerprint_matches_python_merge_queue_adapter_contract() {
         expected_failure_signature: Some("AssertionError".into()),
     };
     assert_eq!(check.check_fingerprint(), "c1f87db69a7a4fff");
+}
+
+#[test]
+fn queue_search_uses_one_boundary_per_entry() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = MergeQueueFixtureBuilder::new()
+        .pr(MergeQueuePr::new("bad")
+            .write("break", "fail-pr.txt", "broken\n")
+            .write("second commit", "other.txt", "ok\n"))
+        .neutral_pr("good")
+        .build()?;
+    let git = adapter(&fixture);
+    let expected = full_head(&fixture, &git);
+    let mut request = base_request(
+        &fixture,
+        vec![check(platform_shell(), None)],
+        Some(expected),
+    );
+    for strategy in [
+        IntegrationStrategy::Squash,
+        IntegrationStrategy::Merge,
+        IntegrationStrategy::Rebase,
+    ] {
+        request.integration_strategy = strategy;
+        let (report, executions) = run(&fixture, &request);
+        assert!(
+            matches!(report.outcome, RecoveryOutcome::Recovered { .. }),
+            "{strategy:?}"
+        );
+        assert_eq!(report.plan.quarantined_entries, ["bad"]);
+        assert_eq!(report.plan.kept_entries, ["good"]);
+        assert_eq!(report.accounting.prefix_search_executions, 1);
+        assert_eq!(report.comparison.faultline_prefix_search_executions, 1);
+        assert_eq!(executions, 4, "baseline, full, first entry, retained entry");
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_does_not_substitute_a_different_failure_for_the_target() {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let shell = platform_shell();
+    let mut named = check(shell, Some("TARGET"));
+    let script = if cfg!(windows) {
+        "if (Test-Path fail-pr.txt) { if (Test-Path neutral-pr-01.txt) { echo TARGET } else { echo OTHER }; exit 1 }; exit 0"
+    } else {
+        "if test -e fail-pr.txt; then if test -e neutral-pr-01.txt; then echo TARGET; else echo OTHER; fi; exit 1; fi; exit 0"
+    };
+    named.probe = shell_probe(shell, script.into());
+    let mut req = base_request(&fixture, vec![named], Some(full_head(&fixture, &git)));
+    req.policy.require_failure_signature_match = true;
+    let (report, _) = run(&fixture, &req);
+    assert!(matches!(
+        report.diagnosis.reproduction,
+        ReproductionAssessment::Reproduced {
+            mechanism_verified: true,
+            ..
+        }
+    ));
+    assert_eq!(report.diagnosis.status, QueueDiagnosisStatus::Inconclusive);
+    assert_eq!(report.plan.decision, RecoveryPlanDecision::Refused);
+    assert!(report.plan.quarantined_entries.is_empty());
+}
+
+#[test]
+fn skipped_head_cannot_establish_non_reproduction() {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let shell = platform_shell();
+    let mut named = check(shell, None);
+    named.probe = shell_probe(
+        shell,
+        fail_if_any_marker_script(shell, "fail-").replace("exit 1", "exit 125"),
+    );
+    let req = base_request(&fixture, vec![named], Some(full_head(&fixture, &git)));
+    let (report, _) = run(&fixture, &req);
+    assert_eq!(report.diagnosis.status, QueueDiagnosisStatus::Inconclusive);
+    assert!(matches!(
+        report.diagnosis.reproduction,
+        ReproductionAssessment::Incomplete { .. }
+    ));
+    assert_eq!(report.plan.decision, RecoveryPlanDecision::Refused);
+}
+
+#[test]
+fn evidence_used_only_during_verification_remains_traceable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let shell = platform_shell();
+    let secondary = NamedCheck {
+        id: "secondary".into(),
+        probe: shell_probe(shell, "exit 0".into()),
+        expected_failure_signature: None,
+    };
+    let kept = git
+        .integrate(&fixture.base, &fixture.entries[1..])?
+        .pop()
+        .ok_or("missing kept state")?;
+    let mut req = base_request(
+        &fixture,
+        vec![check(shell, None), secondary.clone()],
+        Some(full_head(&fixture, &git)),
+    );
+    req.repository_identity = Some("example/project".into());
+    req.environment_fingerprint = Some("fixture".into());
+    req.supplied_observations = vec![SuppliedObservation {
+        id: "late".into(),
+        source: "fixture:secondary".into(),
+        repository: "example/project".into(),
+        check_fingerprint: secondary.check_fingerprint(),
+        check_id: secondary.id,
+        tree: git.tree_id(&kept)?,
+        commit: kept,
+        environment_fingerprint: "fixture".into(),
+        class: ObservationClass::Pass,
+        failure_signature: None,
+    }];
+    let (valid, reused_count) = run(&fixture, &req);
+    assert_eq!(valid.accounting.reused_observations, 1);
+    assert!(
+        valid
+            .diagnosis
+            .reused_evidence
+            .iter()
+            .any(|item| { item.supplied_id == "late" && item.source == "fixture:secondary" })
+    );
+    req.environment_fingerprint = Some("different".into());
+    let (stale, fresh_count) = run(&fixture, &req);
+    assert_eq!(fresh_count, reused_count + 1);
+    assert_eq!(stale.accounting.rejected_supplied_observations, 1);
+    assert!(stale.diagnosis.rejected_evidence.iter().any(|item| {
+        item.supplied_id == "late" && item.reason.contains("environment fingerprint")
+    }));
+    assert_eq!(stale.diagnosis.experiments.len(), fresh_count);
+    assert_eq!(stale.accounting, stale.diagnosis.accounting);
+    Ok(())
+}
+
+#[test]
+fn verification_budget_exhaustion_produces_a_refusal() {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let shell = platform_shell();
+    let second = NamedCheck {
+        id: "second".into(),
+        probe: shell_probe(shell, "exit 0".into()),
+        expected_failure_signature: None,
+    };
+    let mut req = base_request(
+        &fixture,
+        vec![check(shell, None), second],
+        Some(full_head(&fixture, &git)),
+    );
+    // Two endpoints per check, one midpoint and one residual. Only the
+    // second check on the reconstructed queue needs an additional launch.
+    req.policy.max_total_probes = Some(6);
+    let (report, executions) = run(&fixture, &req);
+    assert_eq!(executions, 6);
+    assert_eq!(
+        report.diagnosis.status,
+        QueueDiagnosisStatus::BudgetExhausted
+    );
+    assert_eq!(report.plan.decision, RecoveryPlanDecision::Refused);
+    assert!(matches!(report.outcome, RecoveryOutcome::Refused { .. }));
+}
+
+#[test]
+fn conflicting_supplied_observations_require_a_fresh_probe_in_either_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let head = full_head(&fixture, &git);
+    let named = check(platform_shell(), None);
+    let mut req = base_request(&fixture, vec![named.clone()], Some(head.clone()));
+    let repo = "example/project".to_string();
+    let env = "fixture".to_string();
+    req.repository_identity = Some(repo.clone());
+    req.environment_fingerprint = Some(env.clone());
+    let (control, count) = run(&fixture, &req);
+    let pass = SuppliedObservation {
+        id: "pass".into(),
+        source: "first".into(),
+        repository: repo,
+        check_fingerprint: named.check_fingerprint(),
+        check_id: named.id,
+        tree: git.tree_id(&head)?,
+        commit: head,
+        environment_fingerprint: env,
+        class: ObservationClass::Pass,
+        failure_signature: None,
+    };
+    let fail = SuppliedObservation {
+        id: "fail".into(),
+        source: "second".into(),
+        class: ObservationClass::Fail,
+        ..pass.clone()
+    };
+    req.supplied_observations = vec![pass, fail];
+    for _ in 0..2 {
+        let (report, executions) = run(&fixture, &req);
+        assert_eq!(report.outcome, control.outcome);
+        assert_eq!(executions, count);
+        assert_eq!(report.accounting.reused_observations, 0);
+        assert_eq!(report.accounting.rejected_supplied_observations, 2);
+        req.supplied_observations.reverse();
+    }
+    Ok(())
+}
+
+#[test]
+fn interaction_is_followed_by_a_residual_fault_search() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = MergeQueueFixtureBuilder::new()
+        .pr(MergeQueuePr::new("left").write("left", "left.txt", "a"))
+        .pr(MergeQueuePr::new("right").write("right", "right.txt", "b"))
+        .neutral_pr("keeper")
+        .pr(MergeQueuePr::new("other").write("other", "other.txt", "c"))
+        .build()?;
+    let git = adapter(&fixture);
+    let shell = platform_shell();
+    let script = if cfg!(windows) {
+        "if (((Test-Path left.txt) -and (Test-Path right.txt)) -or (Test-Path other.txt)) { exit 1 }; exit 0"
+    } else {
+        "if (test -e left.txt && test -e right.txt) || test -e other.txt; then exit 1; fi; exit 0"
+    };
+    let mut named = check(shell, None);
+    named.probe = shell_probe(shell, script.into());
+    let req = base_request(&fixture, vec![named], Some(full_head(&fixture, &git)));
+    let (report, executions) = run(&fixture, &req);
+    assert!(matches!(report.outcome, RecoveryOutcome::Recovered { .. }));
+    assert_eq!(report.accounting.search_runs, 2);
+    assert_eq!(report.accounting.predicate_executions, executions);
+    assert_eq!(report.plan.quarantined_entries, ["left", "right", "other"]);
+    assert_eq!(report.plan.kept_entries, ["keeper"]);
+    Ok(())
+}
+
+#[test]
+fn mixed_retry_classes_cannot_authorize_recovery() {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let shell = platform_shell();
+    let script = if cfg!(windows) {
+        "if ((Test-Path fail-pr.txt) -and !(Test-Path -LiteralPath $env:FIRST_FAILURE)) { New-Item -ItemType File -Path $env:FIRST_FAILURE; exit 1 }; exit 0"
+    } else {
+        r#"if test -e fail-pr.txt && ! test -f "$FIRST_FAILURE"; then touch "$FIRST_FAILURE"; exit 1; fi; exit 0"#
+    };
+    let mut named = check(shell, None);
+    named.probe = ProbeSpec::Shell {
+        shell,
+        kind: ProbeKind::Test,
+        script: script.into(),
+        env: vec![(
+            "FIRST_FAILURE".into(),
+            fixture.dir.path().join("seen").display().to_string(),
+        )],
+        timeout_seconds: 60,
+    };
+    let mut req = base_request(&fixture, vec![named], Some(full_head(&fixture, &git)));
+    req.policy.search.flake_policy.retries = 2;
+    req.policy.search.flake_policy.stability_threshold = 0.5;
+    let (report, executions) = run(&fixture, &req);
+    assert_eq!(executions, 6);
+    assert!(fixture.dir.path().join("seen").is_file());
+    assert_eq!(report.plan.decision, RecoveryPlanDecision::Refused);
+    assert!(matches!(
+        report.diagnosis.reproduction,
+        ReproductionAssessment::Incomplete { .. }
+    ));
+}
+
+#[test]
+fn queue_retries_are_real_executions_within_the_global_budget() {
+    let fixture = queue_with_bad(0, 2);
+    let git = adapter(&fixture);
+    let mut req = base_request(
+        &fixture,
+        vec![check(platform_shell(), None)],
+        Some(full_head(&fixture, &git)),
+    );
+    let (_, count) = run(&fixture, &req);
+    req.policy.search.flake_policy.retries = 2;
+    let (report, executions) = run(&fixture, &req);
+    assert!(matches!(report.outcome, RecoveryOutcome::Recovered { .. }));
+    assert_eq!(executions, 3 * count);
+    assert_eq!(report.accounting.predicate_executions, executions);
+    assert_eq!(report.diagnosis.experiments.len(), executions);
+    req.policy.max_total_probes = Some(5);
+    let (bounded, launches) = run(&fixture, &req);
+    assert_eq!(launches, 5);
+    assert_eq!(
+        bounded.diagnosis.status,
+        QueueDiagnosisStatus::BudgetExhausted
+    );
+    assert!(matches!(bounded.outcome, RecoveryOutcome::Refused { .. }));
 }

@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4e215114.js";
+            window.path_to_searchindex_js = "../searchindex-bf698eba.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -237,14 +237,14 @@
 <p><strong>Definition:</strong> Mutation testing is applied to the domain crates most critical to correctness — <code>faultline-localization</code> (narrowing + outcome logic) and <code>faultline-app</code> (orchestration loop) — to ensure that the test suite catches meaningful code changes.</p>
 <p><strong>When to use:</strong> When modifying core narrowing logic, outcome classification, or the orchestration loop. Run <code>cargo xtask mutants</code> to verify that surviving mutants are intentional (equivalent mutants) rather than gaps in test coverage.</p>
 <p><strong>Example:</strong> <code>cargo xtask mutants</code> invokes <code>cargo-mutants</code> targeting <code>faultline-localization</code>’s core narrowing and outcome logic. Surviving mutants are reviewed to determine if they represent equivalent mutations or missing test coverage.</p>
-<p><strong>Anti-example:</strong> Running mutation testing on adapter crates like <code>faultline-git</code> where the test suite depends on external state (real Git repos) — mutation testing is most valuable on pure domain logic.</p>
+<p><strong>Anti-example:</strong> Adding mutation testing to a crate without first ensuring it has adequate property and unit test coverage — mutation testing is most valuable when the test suite is already comprehensive enough to catch meaningful mutants.</p>
 <p><strong>Related ADRs:</strong> <a href="../adr/0001-hexagonal-architecture.html">ADR-0001: Hexagonal Architecture</a>
 <strong>Related Scenarios:</strong> <code>prop_monotonic_window_narrowing</code>, <code>prop_probe_count_respects_max_probes</code></p>
 <hr>
 <h2 id="9-golden-artifact-contract"><a class="header" href="#9-golden-artifact-contract">9. Golden Artifact Contract</a></h2>
 <p><strong>Definition:</strong> Key artifacts (JSON report, HTML report, CLI help text) are snapshot-tested via <code>insta</code> so that any change to their structure or content requires explicit human review and acceptance.</p>
 <p><strong>When to use:</strong> When modifying <code>AnalysisReport</code> serialization, HTML rendering, or CLI flag definitions. Run <code>cargo insta test</code> to detect changes, then <code>cargo insta review</code> to accept or reject them.</p>
-<p><strong>Example:</strong> The <code>golden_analysis_json</code> test in <code>faultline-render</code> snapshots the JSON output of a canonical fixture report. The <code>golden_cli_help</code> test in <code>faultline-cli</code> snapshots the <code>--help</code> text. When these change, CI fails with instructions to run <code>cargo insta review</code>.</p>
+<p><strong>Example:</strong> The <code>golden_analysis_json</code> test in <code>faultline-render</code> snapshots the JSON output of a canonical fixture report. The <code>golden_cli_help</code> test in <code>faultline-rs</code> snapshots the <code>--help</code> text. When these change, CI fails with instructions to run <code>cargo insta review</code>.</p>
 <p><strong>Anti-example:</strong> Deleting or regenerating golden snapshots without reviewing the diff — this defeats the purpose of the contract.</p>
 <p><strong>Related ADRs:</strong> <a href="../adr/0001-hexagonal-architecture.html">ADR-0001: Hexagonal Architecture</a>
 <strong>Related Scenarios:</strong> <code>golden_analysis_json</code>, <code>golden_index_html</code>, <code>golden_cli_help</code></p>

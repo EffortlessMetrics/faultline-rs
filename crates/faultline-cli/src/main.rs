@@ -1,18 +1,19 @@
 use clap::{Parser, Subcommand};
 use faultline_app::{FaultlineApp, LocalizeOptions};
-use faultline_codes::{OperatorCode, ProbeKind};
+use faultline_codes::{ObservationClass, OperatorCode, ProbeKind};
 use faultline_git::GitAdapter;
 use faultline_probe_exec::ExecProbeAdapter;
 use faultline_queue::{
     QUEUE_REPORT_SCHEMA_VERSION, QueueController, QueueDiagnosisRequest, RecoveryOutcome,
-    RecoveryPlan, RecoveryVerificationArtifact,
+    RecoveryPlan, RecoveryPlanDecision, RecoveryReport, RecoveryVerification,
+    RecoveryVerificationArtifact, ReproductionAssessment, propose_recovery,
 };
 use faultline_render::ReportRenderer;
 use faultline_store::FileRunStore;
 use faultline_types::{
     AnalysisRequest, FaultlineError, FlakePolicy, HistoryMode, LocalizationOutcome,
     MonotonicityCheck, ProbeSpec, RedactionPolicy, RevisionSpec, RunComparison, SearchPolicy,
-    ShellKind,
+    ShellKind, scrub_secrets,
 };
 use std::path::{Path, PathBuf};
 
@@ -487,7 +488,7 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
                 format,
                 &policy,
             ),
-            Commands::Queue { command } => run_queue(cli.repo, command),
+            Commands::Queue { command } => run_queue(cli.repo, command, &policy),
         };
     }
 
@@ -570,11 +571,7 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     let git = GitAdapter::new(&cli.repo)?;
     let store = FileRunStore::new(cli.repo.join(".faultline").join("runs"))?;
     #[cfg(target_os = "linux")]
-    let interrupt = if ExecProbeAdapter::uses_owned_process_group() {
-        Some(interrupt::Interrupt::install()?)
-    } else {
-        None
-    };
+    let interrupt = interrupt::Interrupt::for_probe()?;
     #[cfg(target_os = "linux")]
     let probe =
         ExecProbeAdapter::with_cancellation(interrupt.as_ref().map(interrupt::Interrupt::flag));
@@ -588,16 +585,8 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     };
     let result = app.localize_with_options(request, options);
     #[cfg(target_os = "linux")]
-    if let Some(interrupt) = interrupt {
-        let interrupted = interrupt.received();
-        drop(interrupt);
-        if interrupted {
-            match result {
-                Ok(_) => eprintln!("faultline-rs: interrupted"),
-                Err(ref err) => eprintln!("faultline-rs: interrupted: {err}"),
-            }
-            return Ok(128 + libc::SIGINT);
-        }
+    if let Some(code) = interrupt::finish(interrupt, &result) {
+        return Ok(code);
     }
     let localized = match result {
         Ok(result) => result,
@@ -633,7 +622,7 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     if rendered_html {
         println!("             {}", html_path.display());
     }
-    if cli.markdown {
+    if rendered_html && cli.markdown {
         println!("             {}", md_path.display());
     }
     println!("history      {}", history_mode_label);
@@ -672,15 +661,123 @@ fn load_queue_manifest(
     Ok(request)
 }
 
+/// Validate the recorded decision without comparing fields redacted for sharing.
+/// A new verification still runs against the operator's current manifest.
+fn consistent_outcome(report: &RecoveryReport) -> bool {
+    let diagnosis = &report.diagnosis;
+    if report.plan.decision == RecoveryPlanDecision::Proposed {
+        let fidelity = &diagnosis.fidelity;
+        let ReproductionAssessment::Reproduced { failing_checks, .. } = &diagnosis.reproduction
+        else {
+            return false;
+        };
+        if failing_checks.is_empty()
+            || failing_checks
+                .iter()
+                .any(|id| !diagnosis.checks.iter().any(|check| &check.id == id))
+            || fidelity.expected_tree.is_none()
+            || fidelity.expected_tree != fidelity.reconstructed_tree
+            || fidelity.expected_commit.is_none()
+            || fidelity.reconstructed_commit.is_none()
+        {
+            return false;
+        }
+    }
+
+    let checks_match = |checks: &[faultline_queue::VerifiedCheck]| {
+        checks
+            .first()
+            .is_some_and(|head| checks.iter().all(|c| c.commit == head.commit))
+            && checks
+                .iter()
+                .map(|c| &c.check_id)
+                .eq(diagnosis.checks.iter().map(|c| &c.id))
+    };
+    match (&report.plan.decision, &report.outcome, &report.verification) {
+        (
+            RecoveryPlanDecision::Proposed,
+            RecoveryOutcome::Recovered {
+                final_entries,
+                verified_checks,
+            },
+            Some(RecoveryVerification::Verified {
+                reconstructed_entries,
+                checks,
+            }),
+        ) => {
+            *final_entries == report.plan.kept_entries
+                && reconstructed_entries == final_entries
+                && checks_match(checks)
+                && checks.iter().all(|c| c.class == ObservationClass::Pass)
+                && checks.iter().map(|c| &c.check_id).eq(verified_checks)
+        }
+        (
+            RecoveryPlanDecision::Proposed,
+            RecoveryOutcome::RecoveryFailed { failing_checks, .. },
+            Some(RecoveryVerification::Failed {
+                reconstructed_entries,
+                checks,
+                failing_checks: recorded,
+            }),
+        ) => {
+            *reconstructed_entries == report.plan.kept_entries
+                && checks_match(checks)
+                && !failing_checks.is_empty()
+                && failing_checks == recorded
+                && checks
+                    .iter()
+                    .filter(|c| c.class != ObservationClass::Pass)
+                    .map(|c| &c.check_id)
+                    .eq(recorded)
+        }
+        (
+            RecoveryPlanDecision::Proposed,
+            RecoveryOutcome::StaleEvidence { expected, actual },
+            Some(RecoveryVerification::StaleEvidence {
+                expected: old,
+                actual: new,
+            }),
+        ) => expected == old && actual == new && old != new,
+        (RecoveryPlanDecision::Refused, RecoveryOutcome::Refused { .. }, None)
+        | (RecoveryPlanDecision::NoAction, RecoveryOutcome::NoAction { .. }, None) => true,
+        _ => false,
+    }
+}
+
 fn load_recovery_plan(path: &Path) -> Result<RecoveryPlan, Box<dyn std::error::Error>> {
     let raw = std::fs::read_to_string(path)?;
-    let value: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
+    let invalid = |err: serde_json::Error| {
         FaultlineError::InvalidInput(format!("invalid recovery plan {}: {err}", path.display()))
-    })?;
-    let plan_value = value.get("plan").cloned().unwrap_or(value);
-    let plan: RecoveryPlan = serde_json::from_value(plan_value).map_err(|err| {
-        FaultlineError::InvalidInput(format!("invalid recovery plan {}: {err}", path.display()))
-    })?;
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
+    let plan: RecoveryPlan = if value.get("plan").is_some() {
+        let report: RecoveryReport = serde_json::from_value(value).map_err(invalid)?;
+        if report.schema_version != QUEUE_REPORT_SCHEMA_VERSION
+            || report.diagnosis.schema_version != QUEUE_REPORT_SCHEMA_VERSION
+        {
+            return Err(FaultlineError::InvalidInput(format!(
+                "unsupported report or diagnosis schema_version, expected {QUEUE_REPORT_SCHEMA_VERSION}"
+            ))
+            .into());
+        }
+        // Require the action to agree with both the supplied diagnosis and
+        // its recorded outcome. Free-text explanations may be redacted.
+        let expected = propose_recovery(&report.diagnosis);
+        if !consistent_outcome(&report)
+            || expected.evidence_fingerprint != report.plan.evidence_fingerprint
+            || expected.decision != report.plan.decision
+            || expected.kept_entries != report.plan.kept_entries
+            || expected.quarantined_entries != report.plan.quarantined_entries
+        {
+            return Err(FaultlineError::InvalidInput(
+                "recovery report is inconsistent with its plan".into(),
+            )
+            .into());
+        }
+        report.plan
+    } else {
+        serde_json::from_value(value).map_err(invalid)?
+    };
     if plan.schema_version != QUEUE_REPORT_SCHEMA_VERSION {
         return Err(FaultlineError::InvalidInput(format!(
             "unsupported recovery plan schema_version '{}'; this build accepts '{}'",
@@ -717,18 +814,104 @@ fn queue_verification_exit_code(artifact: &RecoveryVerificationArtifact) -> i32 
     }
 }
 
+/// Project only the finished report. Probes, evidence identity and the ordered
+/// plan use the original manifest. Signature mismatches can also appear in
+/// several diagnostic fields, so scrubbing the check definition alone is insufficient.
+fn redact_queue_report(report: &mut RecoveryReport, policy: &RedactionPolicy) {
+    let scrub = |text: &mut String| {
+        if policy.scrub_secrets {
+            *text = scrub_secrets(text);
+        }
+    };
+    let diagnosis = &mut report.diagnosis;
+    for check in &mut diagnosis.checks {
+        let env = match &mut check.probe {
+            ProbeSpec::Exec {
+                program, args, env, ..
+            } => {
+                scrub(program);
+                args.iter_mut().for_each(scrub);
+                env
+            }
+            ProbeSpec::Shell { script, env, .. } => {
+                scrub(script);
+                env
+            }
+        };
+        if policy.redact_env {
+            for (_, value) in env {
+                *value = "[REDACTED]".into();
+            }
+        }
+        if let Some(signature) = &mut check.expected_failure_signature {
+            scrub(signature);
+        }
+    }
+    diagnosis.status_reasons.iter_mut().for_each(scrub);
+    diagnosis.fidelity.reasons.iter_mut().for_each(scrub);
+    for evidence in &mut diagnosis.rejected_evidence {
+        scrub(&mut evidence.reason);
+    }
+    for evidence in &mut diagnosis.reused_evidence {
+        scrub(&mut evidence.source);
+    }
+    for finding in &mut diagnosis.findings {
+        if let faultline_types::AttributionBasis::Unresolved { reasons } = &mut finding.basis {
+            reasons.iter_mut().for_each(scrub);
+        }
+    }
+    if let ReproductionAssessment::MechanismUnverified { reasons, .. }
+    | ReproductionAssessment::FidelityNotEstablished { reasons }
+    | ReproductionAssessment::Incomplete { reasons }
+    | ReproductionAssessment::NotReproduced { reasons, .. } = &mut diagnosis.reproduction
+    {
+        reasons.iter_mut().for_each(scrub);
+    }
+    report.plan.reasons.iter_mut().for_each(scrub);
+    report.plan.notes.iter_mut().for_each(scrub);
+    if let RecoveryOutcome::NoAction { reasons }
+    | RecoveryOutcome::Refused { reasons }
+    | RecoveryOutcome::RecoveryFailed { reasons, .. }
+    | RecoveryOutcome::DiagnosisInconclusive { reasons, .. } = &mut report.outcome
+    {
+        reasons.iter_mut().for_each(scrub);
+    }
+}
+
 /// Run `queue diagnose` or `queue verify` without mutating any external queue.
 fn run_queue(
     repo_override: PathBuf,
     command: QueueCommands,
+    policy: &RedactionPolicy,
 ) -> Result<i32, Box<dyn std::error::Error>> {
-    match command {
-        QueueCommands::Diagnose { manifest, output } => {
-            let request = load_queue_manifest(&manifest, &repo_override)?;
-            let git = GitAdapter::new(&request.repo_root)?;
-            let probe = ExecProbeAdapter;
-            let controller = QueueController::new(&git, &git, &probe, &git);
-            let report = controller.recover(&request)?;
+    let (manifest, plan, output) = match command {
+        QueueCommands::Diagnose { manifest, output } => (manifest, None, output),
+        QueueCommands::Verify {
+            manifest,
+            plan,
+            output,
+        } => (manifest, Some(plan), output),
+    };
+    let request = load_queue_manifest(&manifest, &repo_override)?;
+    let plan = plan.as_deref().map(load_recovery_plan).transpose()?;
+    let git = GitAdapter::new(&request.repo_root)?;
+    #[cfg(target_os = "linux")]
+    let interrupt = interrupt::Interrupt::for_probe()?;
+    #[cfg(target_os = "linux")]
+    let probe =
+        ExecProbeAdapter::with_cancellation(interrupt.as_ref().map(interrupt::Interrupt::flag));
+    #[cfg(not(target_os = "linux"))]
+    let probe = ExecProbeAdapter;
+    let controller = QueueController::new(&git, &git, &probe, &git);
+    match plan {
+        None => {
+            let result = controller.recover(&request);
+            #[cfg(target_os = "linux")]
+            if let Some(code) = interrupt::finish(interrupt, &result) {
+                return Ok(code);
+            }
+            let mut report = result?;
+            redact_queue_report(&mut report, policy);
             write_json(&output, &report)?;
             println!("schema       {}", report.schema_version);
             println!("fingerprint  {}", report.diagnosis.evidence_fingerprint);
@@ -743,17 +926,13 @@ fn run_queue(
             println!("output       {}", output.display());
             Ok(queue_outcome_exit_code(&report.outcome))
         }
-        QueueCommands::Verify {
-            manifest,
-            plan,
-            output,
-        } => {
-            let request = load_queue_manifest(&manifest, &repo_override)?;
-            let plan = load_recovery_plan(&plan)?;
-            let git = GitAdapter::new(&request.repo_root)?;
-            let probe = ExecProbeAdapter;
-            let controller = QueueController::new(&git, &git, &probe, &git);
-            let artifact = controller.verify_recovery_artifact(&request, &plan)?;
+        Some(plan) => {
+            let result = controller.verify_recovery_artifact(&request, &plan);
+            #[cfg(target_os = "linux")]
+            if let Some(code) = interrupt::finish(interrupt, &result) {
+                return Ok(code);
+            }
+            let artifact = result?;
             write_json(&output, &artifact)?;
             println!("schema       {}", artifact.schema_version);
             println!("fingerprint  {}", artifact.current_evidence_fingerprint);
@@ -775,7 +954,9 @@ fn run_reproduce(
     for diag in &located.diagnostics {
         eprintln!("faultline-rs: {}", diag);
     }
-    let report = located.report;
+    // The local store intentionally holds unredacted commands. Project
+    // them before formatting either a summary or a reproduction script.
+    let report = faultline_types::redact_report(&located.report, policy);
 
     if report.reproduction_capsules.is_empty() {
         eprintln!("faultline-rs: no reproduction capsules in report");

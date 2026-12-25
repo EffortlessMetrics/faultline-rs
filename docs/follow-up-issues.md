@@ -135,4 +135,27 @@ checkout / CI-compute economics feeding automated merge-queue recovery.
 - GitHub integration and shadow pilot: read-only incident adapter (`tools/merge_queue/github_adapter.py`), callable shadow workflow (`.github/workflows/merge-queue-shadow.yml`), bounded invocation, dedupe lock/state cache, stale-generation refusal, sanitized probe environment, and machine-readable shadow artifact with `authority: none`.
 - Actual historical where-available replay: cargo-allow failed merge-group runs `43440661101` (persistent regression attributed to PR #4784, verified recovery; later fixed by #4783) and `43530218125` (stacked PR refused because baseline `04201b75` already failed the same check). Historical supplied CI observations were rejected on environment-fingerprint mismatch rather than falsely reused.
 - CLI recovery modes: `--force` and `--fresh` are wired to `LocalizeOptions` and covered end-to-end (`cli_modes.rs`), closing the remaining #55 behavior gap.
-- Still open for a production phase: enabling the shadow workflow in an authorized merge-only CI caller, pinning runner/toolchain identity so equivalent completed CI evidence can be reused, measuring production wall-clock/compute savings and false-refusal rates, historical multi-fault/interaction queue examples (currently fixture-qualified), #59 setsid/cgroup containment, and #64 wider schema/attempt unification. No release tag or publication was created.
+- Still open for a production phase: enabling the shadow workflow in an authorized merge-only CI caller, pinning runner/toolchain identity so equivalent completed CI evidence can be reused, measuring production wall-clock/compute savings and false-refusal rates, historical multi-fault/interaction queue examples (currently fixture-qualified), #59 setsid/cgroup containment, and #64 wider schema/attempt unification. See [#121](https://github.com/EffortlessMetrics/faultline-rs/issues/121) for production authorization and measurement.
+
+## 11. Release review for 0.1.0
+
+[#122](https://github.com/EffortlessMetrics/faultline-rs/issues/122) covers the
+frozen release. The fixes bind queue verification to the failed tree and ordered
+partition, account for real attempts, protect CLI output and stop uploads on
+contradictory registry observations. See the [qualification matrix](sdlc/operational-qualification.md).
+
+- The queue-specific fixes leave full attempt logs, ownership, aggregate
+  evidence, run identity, cross-command budgets and reproduction isolation to
+  [#60](https://github.com/EffortlessMetrics/faultline-rs/issues/60),
+  [#61](https://github.com/EffortlessMetrics/faultline-rs/issues/61),
+  [#62](https://github.com/EffortlessMetrics/faultline-rs/issues/62),
+  [#63](https://github.com/EffortlessMetrics/faultline-rs/issues/63),
+  [#64](https://github.com/EffortlessMetrics/faultline-rs/issues/64) and
+  [#65](https://github.com/EffortlessMetrics/faultline-rs/issues/65).
+- Searching already materialized queue prefixes addresses a specific topology
+  error. A general external sequence API remains under
+  [#80](https://github.com/EffortlessMetrics/faultline-rs/issues/80).
+- Late qualification [#66](https://github.com/EffortlessMetrics/faultline-rs/issues/66),
+  incident/transition work [#87](https://github.com/EffortlessMetrics/faultline-rs/issues/87)
+  and production shadow activation [#121](https://github.com/EffortlessMetrics/faultline-rs/issues/121)
+  retain their own decision and evidence requirements.

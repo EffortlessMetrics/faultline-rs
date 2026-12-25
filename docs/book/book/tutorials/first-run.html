@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-bf698eba.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -181,14 +181,17 @@ find the smallest window the results support, then inspect those commits.</p>
 <p>Choose a command you can run repeatedly at older commits. Confirm that it passes
 at your good commit and fails at your bad commit. If <code>cargo test</code> captures the
 problem, use that same command throughout the investigation.</p>
-<p>You need Git and Rust 1.93 or newer. Install the initial release:</p>
-<pre><code class="language-bash">cargo install faultline-rs --version 0.0.1 --locked
+<p>Run only trusted commands and history. A temporary worktree protects your
+checkout but still allows the command to use your files, network and credentials.</p>
+<p>You need Git and Rust 1.93 or newer. For the exact 0.1.0 release, run</p>
+<pre><code class="language-bash">cargo install faultline-rs --version =0.1.0 --locked
+faultline-rs --version
 </code></pre>
-<p>If the release is not yet available, <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
-The executable is named <code>faultline-rs</code>.</p>
+<p>If that version is unavailable, check <a href="https://github.com/EffortlessMetrics/faultline-rs/issues/122">release status</a> or <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
+Check that the executable reports <code>faultline-rs 0.1.0</code>.</p>
 <h2 id="run-the-investigation"><a class="header" href="#run-the-investigation">Run the investigation</a></h2>
 <p>From your project’s directory, replace <code>GOOD_COMMIT</code> with a commit where the
-check passes. Use <code>HEAD</code> as the bad commit only if the check fails there:</p>
+check passes. Use <code>HEAD</code> as the bad commit only if the check fails there.</p>
 <pre><code class="language-bash">faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
 </code></pre>
 <p>For a different check, replace <code>cargo test</code> with your command. Choose the shell
@@ -206,7 +209,7 @@ Keep <code>faultline-report/analysis.json</code> when you need to share or autom
 <tr><th>Result</th><th>What to do next</th></tr>
 </thead>
 <tbody>
-<tr><td>FirstBad</td><td>Compare the last passing and first failing commits and investigate the relevant changes.</td></tr>
+<tr><td>FirstBad</td><td>Compare the adjacent passing and failing commits. Check <code>basis</code> for unexamined history.</td></tr>
 <tr><td>SuspectWindow</td><td>Inspect the reported range and the reasons that kept it from narrowing further.</td></tr>
 <tr><td>Inconclusive</td><td>Read the reasons, correct the command or boundaries, and run again.</td></tr>
 </tbody>
@@ -218,9 +221,12 @@ a range rather than one commit.</p>
 <h2 id="improve-or-share-the-run"><a class="header" href="#improve-or-share-the-run">Improve or share the run</a></h2>
 <ul>
 <li>Use <code>--retries</code> for a command that sometimes changes its result.</li>
-<li>Repeated investigations can reuse previous results. Fresh rechecks are not
-currently available through the command; see the
-<a href="../reference/cli-flags.html#run-mode-flags">rerun limitation</a>.</li>
+<li>Repeat the command to reuse cached observations. Add <code>--force</code> to invalidate
+them and retest, or <code>--fresh</code> to delete this run and start over.
+See <a href="../reference/cli-flags.html#run-mode-flags">run modes</a>.</li>
+<li>If a later change may have repaired an earlier failure, use
+<code>--monotonicity exhaustive</code> and check whether the budget covered the sequence.</li>
+<li>For a failed merge group, try the <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository">two-entry queue example</a>.</li>
 <li>Use <code>--output-dir</code> to keep separate investigations in different folders.</li>
 <li>Review reports before sharing them, even though common secret patterns and
 environment values are scrubbed by default.</li>

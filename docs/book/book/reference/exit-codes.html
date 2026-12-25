@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-bf698eba.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -176,14 +176,14 @@
                     <main>
                         <h1 id="exit-codes"><a class="header" href="#exit-codes">Exit Codes</a></h1>
 <p>Faultline uses distinct exit codes to communicate the analysis outcome to calling processes and CI systems.</p>
-<h2 id="cli-exit-codes"><a class="header" href="#cli-exit-codes">CLI exit codes</a></h2>
+<h2 id="history-search-exit-codes"><a class="header" href="#history-search-exit-codes">History search exit codes</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Exit code</th><th>Operator code</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>0</code></td><td><code>Success</code></td><td><code>FirstBad</code> — exact regression commit identified</td></tr>
+<tr><td><code>0</code></td><td><code>Success</code></td><td><code>FirstBad</code> — directly observed adjacent pass/fail pair</td></tr>
 <tr><td><code>1</code></td><td><code>SuspectWindow</code></td><td><code>SuspectWindow</code> — regression narrowed to a range with ambiguity</td></tr>
 <tr><td><code>2</code></td><td><code>ExecutionError</code></td><td>Runtime error (I/O failure, Git error, etc.)</td></tr>
 <tr><td><code>3</code></td><td><code>Inconclusive</code></td><td><code>Inconclusive</code> — insufficient evidence to narrow the window</td></tr>
@@ -191,16 +191,37 @@
 </tbody>
 </table>
 </div>
+<h2 id="queue-exit-codes"><a class="header" href="#queue-exit-codes">Queue exit codes</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Exit</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>0</code></td><td>Diagnosis recovered the remaining queue or verification passed</td></tr>
+<tr><td><code>1</code></td><td>Refused, recovery failed, verification failed or stale evidence</td></tr>
+<tr><td><code>2</code></td><td>Execution error such as a missing input file</td></tr>
+<tr><td><code>3</code></td><td>No action or inconclusive outcome, including a fully passing reconstructed head</td></tr>
+<tr><td><code>4</code></td><td>Invalid arguments, manifest, report or plan</td></tr>
+</tbody>
+</table>
+</div>
+<p>Check the JSON outcome as well as the exit status. A refusal is a completed
+investigation with a report. A command error can leave no new output.
+Interrupted noninteractive Linux probes can exit <code>130</code> in either mode.</p>
 <h2 id="usage-in-ci"><a class="header" href="#usage-in-ci">Usage in CI</a></h2>
-<p>You can use exit codes to drive CI behavior:</p>
-<pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test"
-case $? in
-  0) echo "Exact regression commit found" ;;
+<p>Capture the search status explicitly so this also works under <code>set -e</code>.</p>
+<pre><code class="language-bash">status=0
+faultline-rs --good v1.0 --bad main --cmd "cargo test" || status=$?
+case $status in
+  0) echo "Adjacent passing and failing commits found" ;;
   1) echo "Suspect window identified — manual review needed" ;;
   2) echo "Execution error — check logs" ;;
   3) echo "Inconclusive — increase --max-probes or improve predicate" ;;
   4) echo "Invalid input — check arguments" ;;
+  *) echo "Interrupted or unexpected exit $status" ;;
 esac
+exit "$status"
 </code></pre>
 <h2 id="predicate-exit-codes"><a class="header" href="#predicate-exit-codes">Predicate exit codes</a></h2>
 <p>These are the exit codes your predicate command should return. They are distinct from the CLI exit codes above.</p>
@@ -212,8 +233,8 @@ esac
 <tbody>
 <tr><td><code>0</code></td><td>Pass</td><td>Revision is good</td></tr>
 <tr><td><code>125</code></td><td>Skip</td><td>Revision is untestable</td></tr>
-<tr><td>Non-zero (not 125)</td><td>Fail</td><td>Revision exhibits the regression</td></tr>
-<tr><td>Timeout</td><td>Indeterminate</td><td>Predicate did not complete in time</td></tr>
+<tr><td>Other normal nonzero exit</td><td>Fail</td><td>The command failed at this revision</td></tr>
+<tr><td>Timeout or signal termination</td><td>Indeterminate</td><td>No reliable command result</td></tr>
 </tbody>
 </table>
 </div>

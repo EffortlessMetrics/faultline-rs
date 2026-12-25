@@ -16,7 +16,7 @@ fn run_cli(
     counter: &Path,
     output_dir: &Path,
     mode: &[&str],
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut args = vec![
         "--repo".to_string(),
         repo.display().to_string(),
@@ -52,7 +52,7 @@ fn run_cli(
             String::from_utf8_lossy(&result.stderr)
         ));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
 
 fn probe_count(counter: &Path) -> usize {
@@ -124,6 +124,25 @@ sys.exit(0 if marker.exists() else 1)
         cold,
         "warm resume without flags must reuse observations"
     );
+
+    let json_only = repo.dir.path().join("json-only");
+    let summary = run_cli(
+        repo.dir.path(),
+        &script,
+        good,
+        bad,
+        &counter,
+        &json_only,
+        &["--no-render", "--markdown"],
+    )
+    .map_err(anyhow::Error::msg)?;
+    assert!(json_only.join("analysis.json").is_file());
+    assert!(summary.contains("analysis.json"));
+    for skipped in ["index.html", "dossier.md"] {
+        assert!(!json_only.join(skipped).exists());
+        assert!(!summary.contains(skipped), "advertised missing {skipped}");
+    }
+    assert_eq!(probe_count(&counter), cold);
 
     run_cli(
         repo.dir.path(),

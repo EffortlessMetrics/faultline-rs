@@ -671,6 +671,11 @@ class MixedReleaseContracts(unittest.TestCase):
     def publication_harness(self, initially_published=(), fail_upload=None, mismatch=None, mutate_dry_run=None, unconfirmed=None):
         self.qualify_receipt()
         state = set(ANCHORS) | set(initially_published)
+        # Model the separate, credential-free step before the upload process.
+        with mock.patch.object(release, "registry_version", side_effect=lambda name, version: self.published(name) if name in state else None), \
+                mock.patch.object(release.time, "sleep"), mock.patch.object(Path, "cwd", return_value=self.root), \
+                mock.patch.object(sys, "argv", [str(HELPER), "preflight"]):
+            release.main()
         events = []
         clock = [0.0]
         sentinel = "generated-token-sentinel-not-a-real-credential"
@@ -749,6 +754,52 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertEqual([event[1] for event in events if event[0] == "upload"], PUBLISH_ORDER[2:])
         self.assertEqual([event[1] for event in events if event[0] == "dry"], PUBLISH_ORDER[2:])
         self.assertEqual(state, PUBLIC)
+
+    def test_verified_registry_version_disappearing_stops_before_upload(self):
+        # A prior step saw the last package. Losing it must stop even the first upload.
+        last = PUBLISH_ORDER[-1]
+        context, events, state, _ = self.publication_harness(initially_published=[last])
+        state.remove(last)
+        with context, self.assertRaisesRegex(AssertionError, "previously verified registry version disappeared"):
+            release.publish(self.root)
+        self.assertFalse([event for event in events if event[0] in {"dry", "upload"}])
+
+        # A new version appeared during the upload step's own preflight, then
+        # returned 404 when the loop checked again. Do not attempt it twice.
+        first = PUBLISH_ORDER[0]
+        context, events, state, _ = self.publication_harness()
+        state.add(first)
+        with context:
+            lookup = release.registry_version.side_effect
+            def disappear(name, version):
+                result = lookup(name, version)
+                if name == first:
+                    state.discard(name)
+                return result
+            with mock.patch.object(release, "registry_version", side_effect=disappear), \
+                    self.assertRaisesRegex(AssertionError, "previously verified registry version disappeared"):
+                release.publish(self.root)
+        self.assertFalse([event for event in events if event[0] in {"dry", "upload"}])
+
+    def test_registry_preflight_is_bound_to_the_qualified_receipt_and_inventory(self):
+        for fault in ("missing", "different receipt", "missing package", "invalid status"):
+            with self.subTest(fault=fault):
+                context, events, _, _ = self.publication_harness()
+                path = self.root / "target/package/registry-preflight.json"
+                snapshot = json.loads(path.read_text())
+                if fault == "missing":
+                    path.unlink()
+                else:
+                    if fault == "different receipt":
+                        snapshot["receipt_sha256"] = "0" * 64
+                    elif fault == "missing package":
+                        del snapshot["statuses"][PUBLISH_ORDER[0]]
+                    else:
+                        snapshot["statuses"][PUBLISH_ORDER[0]] = 0
+                    path.write_text(json.dumps(snapshot))
+                with context, self.assertRaises((AssertionError, FileNotFoundError)):
+                    release.publish(self.root)
+                self.assertFalse([event for event in events if event[0] in {"dry", "upload"}])
 
     def test_occupied_mismatch_stops_before_any_dry_run_or_upload(self):
         for name in (PUBLISH_ORDER[3], "faultline-codes"):
@@ -836,14 +887,20 @@ class MixedReleaseContracts(unittest.TestCase):
         error = urllib.error.HTTPError("https://crates.io/generated", 404, "Not Found", {}, None)
         with mock.patch.object(release.urllib.request, "urlopen", side_effect=error):
             self.assertIsNone(release.registry_version("faultline-rs", VERSION))
-        for field, value in [("crate", "faultline-cli"), ("num", "0.0.2"), ("yanked", True), ("repository", "https://example.invalid")]:
-            with self.subTest(field=field):
+        for field, value in [("crate", "faultline-cli"), ("num", "0.0.2"), ("yanked", True),
+                             ("yanked", None), ("yanked", 0), ("repository", "https://example.invalid")]:
+            with self.subTest(field=field, value=value):
                 data = self.published("faultline-rs")
                 data[field] = value
                 response = mock.MagicMock()
                 response.__enter__.return_value = io.StringIO(json.dumps({"version": data}))
                 with mock.patch.object(release.urllib.request, "urlopen", return_value=response), self.assertRaises(AssertionError):
                     release.registry_version("faultline-rs", VERSION)
+        data = json.dumps(self.published("faultline-rs"))
+        response = mock.MagicMock()
+        response.__enter__.return_value = io.StringIO('{"version": {"yanked": true, ' + data[1:] + '}')
+        with mock.patch.object(release.urllib.request, "urlopen", return_value=response), self.assertRaisesRegex(AssertionError, "duplicate JSON field"):
+            release.registry_version("faultline-rs", VERSION)
 
     def test_normal_workflow_runs_contracts_then_isolation_qualification_and_gated_publish(self):
         workflow = (HELPER.parents[1] / "workflows/release.yml").read_text()
@@ -922,15 +979,26 @@ class MixedReleaseContracts(unittest.TestCase):
     def test_generated_book_uses_current_cli_install_and_command_names(self):
         book = HELPER.parents[2] / "docs/book/book"
         tutorial = (book / "tutorials/first-run.html").read_text(encoding="utf-8")
-        self.assertIn("cargo install faultline-rs --version 0.0.1 --locked", tutorial)
+        version = release.workspace_version(HELPER.parents[2])
+        install = f"cargo install faultline-rs --version ={version} --locked"
+        for path in [book / "index.html", book / "tutorials/first-run.html",
+                     book / "print.html", HELPER.parents[2] / "README.md"]:
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(install, text, str(path))
+            self.assertEqual(re.findall(r"cargo install faultline-rs --version (\S+)", text),
+                             [f"={version}"], str(path))
         self.assertIn("faultline-rs --good GOOD_COMMIT --bad HEAD", tutorial)
-        self.assertIn("cargo install faultline-rs --version 0.0.1 --locked", (book / "print.html").read_text(encoding="utf-8"))
         indices = list(book.glob("searchindex-*.js"))
         self.assertEqual(len(indices), 1)
-        for path in book.rglob("*"):
+        # External SUMMARY chapters are generated two levels above the book.
+        chapters = [book.parents[1] / path for path in (
+            "crate-map.html", "patterns/catalog.html", "scenarios/scenario_index.html",
+            "adr/0001-hexagonal-architecture.html",
+        )]
+        for path in [*book.rglob("*"), *chapters]:
             if path.suffix in {".html", ".js"}:
                 text = path.read_text(encoding="utf-8")
-                self.assertNotIn("faultline-cli", text, str(path))
+                self.assertFalse("faultline-cli" in text, f"Stale executable name in {path}")
                 for index in re.findall(r'path_to_searchindex_js = "(?:\.\./)*([^"/]+)"', text):
                     self.assertEqual(index, indices[0].name)
 

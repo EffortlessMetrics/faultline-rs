@@ -793,7 +793,8 @@ impl QueueIntegrationPort for GitAdapter {
             OsString::from("rev-parse"),
             OsString::from("--verify"),
             OsString::from("--end-of-options"),
-            OsString::from(format!("{}^{{tree}}", commit.0)),
+            // A bare tree object cannot attest to a failed merge-group commit.
+            OsString::from(format!("{}^{{commit}}^{{tree}}", commit.0)),
         ])?;
         Ok(CommitId(tree))
     }

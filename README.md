@@ -3,32 +3,32 @@
 [![CI Fast](https://github.com/EffortlessMetrics/faultline-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/EffortlessMetrics/faultline-rs/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-A test or build used to pass. Now it fails, and you are checking commits by hand
-to work out where to start.
+Find the change that broke a test or build. Give faultline-rs a passing commit,
+a failing commit and your command. It runs the command in temporary Git
+worktrees and shows you the narrowest window the evidence supports.
 
-faultline-rs runs the same command through your Git history and returns the
-narrowest regression window supported by the results. You get commits to inspect
-and a report showing the evidence behind that result.
+In 0.1.0 you can also investigate a failed merge queue, isolate a bad change
+or an interaction, and test the remaining entries together.
 
 ## Get started
 
 You need Git, Rust 1.93 or newer, a commit where your command passes, and a commit
 where it fails.
 
-Install the published initial line:
+To install exactly 0.1.0 from crates.io, run
 
 ```bash
-cargo install faultline-rs --version 0.0.1 --locked
+cargo install faultline-rs --version =0.1.0 --locked
+faultline-rs --version
 ```
 
-The `0.1.0` release line is prepared in this repository (including the queue
-diagnosis interface) but is not tagged or published yet; build from source for
-those features or when the published version is unavailable ([build from
-source](BUILDING.md)).
+Check [release status](https://github.com/EffortlessMetrics/faultline-rs/issues/122)
+or [build from source](BUILDING.md) if the version is unavailable. The command
+executes code from historical revisions with your permissions. Use a trusted
+repository and check, and keep unrelated credentials out of the environment.
 
 From the repository you are investigating, replace `GOOD_COMMIT` with your
-known passing commit. This example uses `HEAD` as the failing commit and
-`cargo test` as the check:
+known passing commit. This example assumes `cargo test` fails at `HEAD`.
 
 ```bash
 faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
@@ -46,27 +46,33 @@ checked, what happened, and where to investigate next. Keep
 
 | Result | What it means for your investigation |
 |--------|--------------------------------------|
-| FirstBad | The evidence supports a last passing commit and a first failing commit. |
-| SuspectWindow | Start with the reported range; the report explains why it could not narrow further. |
+| FirstBad | Inspect this adjacent pass/fail pair. The report records how much history remains unchecked. |
+| SuspectWindow | Inspect the range and the reasons it could not narrow further. |
 | Inconclusive | Check the reported reasons and improve the command or boundaries before trying again. |
 
 ## Merge-queue diagnosis
 
-For failed merge queues, `faultline-rs queue diagnose` accepts a versioned JSON
-manifest with the baseline, ordered PR entries, checks, and the actual failed
-merge-group commit, and emits a machine-readable diagnosis/recovery report.
-`faultline-rs queue verify` re-checks a proposed recovery plan and fails closed
-on stale evidence. Faultline never mutates a queue or merges a PR. See
-[merge-queue recovery](docs/sdlc/merge-queue-recovery.md) and the
-[GitHub adapter/shadow pilot](docs/sdlc/merge-queue-pilot.md).
+Start with the [runnable two-PR example](docs/sdlc/merge-queue-recovery.md#try-it-in-a-temporary-repository).
+A trusted manifest supplies the baseline, ordered PR heads, checks and actual
+failed merge-group commit. Git must support `merge-tree --write-tree`.
+
+```bash
+faultline-rs queue diagnose --manifest queue.json --output recovery.json
+faultline-rs queue verify --manifest queue.json --plan recovery.json --output verification.json
+```
+
+Run the second command with the current manifest only if diagnosis proposed a
+plan. Check the exit status and JSON outcome. A changed generation makes the plan
+stale. A failed tree comparison or insufficient evidence can prevent recovery.
+Faultline never changes the queue or merges a PR.
 
 ## What to expect
 
 - You still need to explain and fix the regression after inspecting the reported commits.
 - Flaky results, timeouts and commits that cannot be tested can leave a range or an inconclusive result.
 - Your command needs to run at older commits with the tools and dependencies it requires.
-- Repeated investigations reuse earlier results; `--force` invalidates cached observations and re-probes, and `--fresh` deletes the run directory and starts over.
-- Shareable reports scrub common secret patterns and environment values by default. Review the files before sharing; scrubbing cannot recognize every secret.
+- A repeated history search reuses observations. Use `--force` to re-probe or `--fresh` to delete that cached run and start over.
+- Shareable reports scrub common secret patterns and environment values by default. Review the files before sharing because scrubbing can miss secrets.
 
 ## Where to go next
 

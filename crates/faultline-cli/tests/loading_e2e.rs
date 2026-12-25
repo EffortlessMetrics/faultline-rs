@@ -208,6 +208,45 @@ fn cli_reproduce_loads_from_report_json_only_directory() -> anyhow::Result<()> {
 }
 
 #[test]
+fn cli_reproduce_scrubs_local_capsules_without_mutating_the_run() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("report.json");
+    let mut report: serde_json::Value = serde_json::from_str(&minimal_report_json())?;
+    report["reproduction_capsules"][0]["predicate"] = serde_json::json!({
+        "Exec": {"kind": "Test", "program": "echo", "args": ["password=EXEC-MARKER"],
+                 "env": [], "timeout_seconds": 30}
+    });
+    report["reproduction_capsules"][1]["predicate"]["Shell"]["script"] =
+        serde_json::json!("echo password=SHELL-MARKER");
+    let saved = serde_json::to_vec(&report)?;
+    std::fs::write(&path, &saved)?;
+    for script in [false, true] {
+        for raw in [false, true] {
+            let mut cmd = Command::new(cli_binary()?);
+            if raw {
+                cmd.arg("--unsafe-include-output");
+            }
+            cmd.args(["reproduce", "--run-dir"]).arg(dir.path());
+            if script {
+                cmd.arg("--shell");
+            }
+            let output = cmd.output()?;
+            ensure!(output.status.success(), "reproduction capsule must load");
+            let text = String::from_utf8(output.stdout)?;
+            for marker in ["EXEC-MARKER", "SHELL-MARKER"] {
+                ensure_eq!(
+                    text.contains(marker),
+                    raw,
+                    "script={script}, marker={marker}"
+                );
+            }
+        }
+    }
+    ensure_eq!(std::fs::read(path)?, saved, "stored report changed");
+    Ok(())
+}
+
+#[test]
 fn cli_reproduce_loads_from_analysis_json_only_directory() -> anyhow::Result<()> {
     let dir = setup_analysis_json_only()?;
     let bin = cli_binary()?;
