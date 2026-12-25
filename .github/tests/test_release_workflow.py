@@ -927,9 +927,10 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertLess(contracts, isolation)
         self.assertLess(cache, isolation)
         # Cargo reuses unpacked sources and overlay builds by version alone.
-        cached = re.search(r"path: \|\n((?: {12}\S+\n)+)", workflow[cache:])
-        self.assertEqual(cached[1].split(), ["~/.cargo/registry/index", "~/.cargo/registry/cache",
-                                             "~/.cargo/git", "target/release-tools"])
+        cache_step = workflow[cache:].split("\n      - ", 1)[0]
+        paths = cache_step.partition("\n          path: |\n")[2].partition("\n          key: ")[0]
+        self.assertEqual(paths.split(), ["~/.cargo/registry/index", "~/.cargo/registry/cache",
+                                         "~/.cargo/git", "target/release-tools"])
         previous = isolation
         for command in ("package", "dry-run", "inspect", "preflight", "publish", "verify"):
             current = workflow.index("python3 .github/scripts/release.py " + command)
@@ -1031,7 +1032,10 @@ class MixedReleaseContracts(unittest.TestCase):
         paths = set()
         for link in destinations:
             self.assertTrue(link.startswith(("https://", "#")), link)
-            if link.startswith(prefix):
+            if link == f"{release.REPOSITORY}/blob/main/BUILDING.md":
+                continue  # The build fallback must work before the release is tagged.
+            if link.startswith(f"{release.REPOSITORY}/blob/"):
+                self.assertTrue(link.startswith(prefix), link)
                 path, _, anchor = link.removeprefix(prefix).partition("#")
                 source = (root / path).resolve()
                 self.assertTrue(source.is_relative_to(root.resolve()) and source.is_file(), link)
