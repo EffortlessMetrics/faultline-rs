@@ -65,17 +65,24 @@ impl FileRunStore {
     ///
     /// Stored evidence is unredacted and `root` usually lies inside the
     /// analysed repository, so the store adds a `.gitignore` that ignores
-    /// everything in `root`, itself included. An existing file is kept as is.
+    /// only run directories, sibling lock files and the generated ignore
+    /// file itself. An existing file is kept as is.
     pub fn new(root: impl Into<PathBuf>) -> Result<Self> {
         let root = std::path::absolute(root.into())?;
         fs::create_dir_all(&root)?;
         require_directory(&root)?;
+        // Pin aliases once, before opening any files, including when an
+        // ancestor of the configured path is a symlink.
+        let root = root.canonicalize()?;
         match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(root.join(".gitignore"))
         {
-            Ok(mut ignore) => ignore.write_all(b"*\n")?,
+            Ok(mut ignore) => {
+                let fingerprint = "[0-9a-f]".repeat(16);
+                writeln!(ignore, "/.gitignore\n/{fingerprint}/\n/{fingerprint}.lock")?;
+            }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err.into()),
         }
@@ -83,6 +90,14 @@ impl FileRunStore {
             root,
             locks: Arc::default(),
         })
+    }
+
+    fn require_root(&self) -> Result<()> {
+        require_directory(&self.root)?;
+        if self.root.canonicalize()? != self.root {
+            return Err(FaultlineError::Store("run store location changed".into()));
+        }
+        Ok(())
     }
 
     /// Lock the run for this store, or report who holds it. Preparing a run
@@ -93,7 +108,7 @@ impl FileRunStore {
     /// let another process lock a new file of the same name. The owner's PID
     /// goes in a separate file because Windows denies reads of a locked one.
     fn acquire_lock(&self, run: &RunHandle, locks: &mut HeldRuns) -> Result<bool> {
-        require_directory(&self.root)?;
+        self.require_root()?;
         if locks.contains_key(&run.id) {
             return Ok(false);
         }
@@ -142,7 +157,7 @@ impl FileRunStore {
     /// so it can never be the next owner's.
     fn release_lock(&self, run: &RunHandle, locks: &mut HeldRuns) {
         if let Some(lock) = locks.remove(&run.id) {
-            if fs::symlink_metadata(&run.root).is_ok_and(|m| m.is_dir()) {
+            if self.require_root().is_ok() && require_directory(&run.root).is_ok() {
                 let _removed = fs::remove_file(self.owner_path(run));
             }
             drop(lock);
@@ -153,7 +168,7 @@ impl FileRunStore {
     /// release the OS lock during a write or lose a read-modify-write update.
     fn require_ownership(&self, run: &RunHandle) -> Result<MutexGuard<'_, HeldRuns>> {
         let locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
-        require_directory(&self.root)?;
+        self.require_root()?;
         if !locks.contains_key(&run.id)
             || run.root != self.run_root(&run.id)
             || !fs::symlink_metadata(&run.root)?.is_dir()
@@ -462,6 +477,31 @@ mod tests {
     }
 
     #[test]
+    fn old_checkout_observations_stay_readable_but_are_not_reused()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let store = FileRunStore::new(tmp.path())?;
+        let request = sample_request();
+        // 0.1.0 hashed the unversioned serialized request.
+        let legacy_id = faultline_types::stable_hash(&serde_json::to_vec(&request)?);
+        let legacy = tmp.path().join(&legacy_id);
+        fs::create_dir(&legacy)?;
+        let evidence = serde_json::to_vec(&[sample_observation("bad", ObservationClass::Fail)])?;
+        fs::write(legacy.join("observations.json"), &evidence)?;
+        let first = store.prepare_run(&request)?;
+        faultline_fixtures::ensure!(!first.resumed && first.id != legacy_id);
+        faultline_fixtures::ensure!(store.load_observations(&first)?.is_empty());
+        let observed = sample_observation("bad", ObservationClass::Pass);
+        store.save_observation(&first, &observed)?;
+        store.save_report(&first, &sample_report())?;
+        let warm = store.prepare_run(&request)?;
+        faultline_fixtures::ensure!(warm.resumed);
+        faultline_fixtures::ensure_eq!(store.load_observations(&warm)?, vec![observed]);
+        faultline_fixtures::ensure_eq!(fs::read(legacy.join("observations.json"))?, evidence);
+        Ok(())
+    }
+
+    #[test]
     fn prepare_run_sets_resumed_on_second_call() -> Result<()> {
         let tmp = TempDir::new()?;
         let store = FileRunStore::new(tmp.path().join("runs"))?;
@@ -641,12 +681,13 @@ mod tests {
         let handle = store.prepare_run(&sample_request())?;
         store.save_observation(&handle, &sample_observation("abc", ObservationClass::Pass))?;
 
+        fs::write(root.join("ordinary.txt"), b"unrelated source")?;
         let status = git(&["status", "--porcelain", "--untracked-files=all"])?;
         faultline_fixtures::ensure!(status.status.success());
         faultline_fixtures::ensure_eq!(
             String::from_utf8(status.stdout)?,
-            "",
-            "stored evidence must not show up as untracked files"
+            "?? .faultline/runs/ordinary.txt\n",
+            "only unrelated source should appear as untracked"
         );
         Ok(())
     }
@@ -904,6 +945,34 @@ mod tests {
         if store.delete_run(&handle).is_ok() || fs::read(other.join("sentinel"))? != b"kept" {
             return Err(FaultlineError::Store(
                 "removed a run under a redirected root".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changing_a_store_parent_cannot_redirect_its_lock() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new()?;
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        let link = tmp.path().join("alias");
+        fs::create_dir(&first)?;
+        symlink(&first, &link)?;
+        let original = FileRunStore::new(link.join("runs"))?;
+        let target = FileRunStore::new(second.join("runs"))?;
+        let request = sample_request();
+        let handle = original.prepare_run(&request)?;
+        let held = target.prepare_run(&request)?;
+        fs::remove_file(&link)?;
+        symlink(&second, &link)?;
+        let sentinel = held.root.join("unrelated");
+        fs::write(&sentinel, b"held by another store")?;
+        let _attempt = original.delete_run(&handle);
+        if fs::read(&sentinel)? != b"held by another store" {
+            return Err(FaultlineError::Store(
+                "retargeted ancestor allowed deletion".into(),
             ));
         }
         Ok(())

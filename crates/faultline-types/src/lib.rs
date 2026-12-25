@@ -185,9 +185,14 @@ pub struct AnalysisRequest {
 }
 
 impl AnalysisRequest {
+    /// Cache namespace for the checkout and classification semantics.
+    ///
+    /// The first protocol hashed the request alone. Its observations can
+    /// describe hook-modified or sparse trees, so they must stay separate.
+    /// Bump the protocol when incompatible probe semantics change again.
     pub fn fingerprint(&self) -> String {
-        let payload = serde_json::to_string(self).unwrap_or_else(|_| format!("{:?}", self));
-        stable_hash(payload.as_bytes())
+        let payload = serde_json::to_string(self).unwrap_or_else(|_| format!("{self:?}"));
+        stable_hash(format!("faultline-localization-v2\0{payload}").as_bytes())
     }
 }
 

@@ -130,7 +130,8 @@ impl GitAdapter {
             return Err(FaultlineError::Git("checkout identity changed".into()));
         }
         if path.try_exists()? {
-            if !fs::symlink_metadata(&self.scratch_root)?.is_dir()
+            if !fs::symlink_metadata(self.repo_root.join(".faultline"))?.is_dir()
+                || !fs::symlink_metadata(&self.scratch_root)?.is_dir()
                 || !fs::symlink_metadata(path)?.is_dir()
             {
                 return Err(FaultlineError::Git(
@@ -150,9 +151,27 @@ impl GitAdapter {
         Ok(())
     }
 
-    pub(super) fn cleanup_stale_worktrees(repo: &Path, scratch: &Path) -> Result<()> {
-        for entry in fs::read_dir(scratch)? {
-            let entry = entry?;
+    pub(super) fn cleanup_stale_worktrees(repo: &Path, scratch: &Path) {
+        // Cleanup is opportunistic. A search-only directory can still admit
+        // new reservations even when it cannot be enumerated.
+        let entries = match fs::read_dir(scratch) {
+            Ok(entries) => entries,
+            Err(err) => {
+                eprintln!(
+                    "warning: cannot scan scratch directory {}: {err}",
+                    scratch.display()
+                );
+                return;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    eprintln!("warning: cannot inspect scratch entry: {err}");
+                    continue;
+                }
+            };
             let path = entry.path();
             if !entry.file_name().to_str().is_some_and(checkout_name)
                 || !entry.file_type().is_ok_and(|kind| kind.is_dir())
@@ -195,7 +214,6 @@ impl GitAdapter {
                 Err(error) => eprintln!("warning: retained stale checkout: {error}"),
             }
         }
-        Ok(())
     }
 }
 

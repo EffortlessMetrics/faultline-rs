@@ -24,28 +24,6 @@ static WORKTREE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const OWNED_WORKTREE_GRACE: Duration =
     Duration::from_secs(faultline_types::MAX_PROBE_TIMEOUT_SECONDS + 60 * 60);
 
-/// Variables that bind Git to one particular repository, as listed by
-/// `git rev-parse --local-env-vars`. A commit hook, for example, exports them
-/// for its own repository, and an inherited `GIT_INDEX_FILE` would make a
-/// scratch checkout overwrite the user's index. `GIT_CONFIG_PARAMETERS` and
-/// `GIT_CONFIG_COUNT` stay inherited, as Git does for submodules: they carry
-/// settings such as credentials and `safe.directory`, not a location.
-const REPOSITORY_GIT_VARIABLES: [&str; 13] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
-];
-
 /// Settings for populating a probe checkout: repository hooks must not alter
 /// or veto the tree, and the user's sparse-checkout cone must not hide files
 /// of the probed commit. `-c` affects only the one command.
@@ -61,7 +39,7 @@ const CHECKOUT_SETTINGS: [&str; 4] = [
 fn git_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.current_dir(dir);
-    for variable in REPOSITORY_GIT_VARIABLES {
+    for variable in faultline_ports::REPOSITORY_GIT_VARIABLES {
         command.env_remove(variable);
     }
     command
@@ -88,7 +66,7 @@ impl GitAdapter {
         Self::verify_git_available()?;
         let repo_root = Self::repository_root(&repo_root)?;
         let scratch_root = Self::prepare_scratch(&repo_root)?;
-        Self::cleanup_stale_worktrees(&repo_root, &scratch_root)?;
+        Self::cleanup_stale_worktrees(&repo_root, &scratch_root);
         Ok(Self {
             repo_root,
             scratch_root,
@@ -177,7 +155,14 @@ impl GitAdapter {
             ));
         }
 
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        // PathChange stores UTF-8 text. Replacing invalid bytes could merge
+        // two different names and assign both to the same owner.
+        let stdout = std::str::from_utf8(&output.stdout).map_err(|err| {
+            FaultlineError::Git(format!(
+                "cannot represent non-UTF-8 Git output in a report: {err}"
+            ))
+        })?;
+        Ok(stdout.trim().to_owned())
     }
 
     fn git_status(&self, args: Vec<OsString>) -> Result<()> {
@@ -494,15 +479,15 @@ pub fn parse_codeowners(content: &str) -> Vec<CodeownersRule> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() < 2 {
-            eprintln!("warning: malformed CODEOWNERS line (no owner): {}", trimmed);
+        let mut parts = trimmed.split_whitespace();
+        let (Some(pattern), Some(owner)) = (parts.next(), parts.next()) else {
+            eprintln!("warning: malformed CODEOWNERS line (no owner): {trimmed}");
             continue;
-        }
-        let pattern = parts[0].to_string();
-        // Take the first owner listed
-        let owner = parts[1].to_string();
-        rules.push(CodeownersRule { pattern, owner });
+        };
+        rules.push(CodeownersRule {
+            pattern: pattern.into(),
+            owner: owner.into(),
+        });
     }
     rules
 }
@@ -517,7 +502,7 @@ pub fn parse_codeowners(content: &str) -> Vec<CodeownersRule> {
 ///   names a directory and owns everything below it (`docs/*` does not)
 fn codeowners_pattern_matches(pattern: &str, path: &str) -> bool {
     let pat = pattern.trim();
-    let p = path.trim();
+    let p = path;
 
     if pat.is_empty() || p.is_empty() {
         return false;
@@ -537,19 +522,6 @@ fn codeowners_pattern_matches(pattern: &str, path: &str) -> bool {
         (pat_str, false)
     };
 
-    if is_dir_pattern {
-        // Directory pattern: path must start with the pattern as a prefix
-        if anchored {
-            return p == pat_str || p.starts_with(&format!("{}/", pat_str));
-        } else {
-            // Match anywhere in the path
-            return p == pat_str
-                || p.starts_with(&format!("{}/", pat_str))
-                || p.contains(&format!("/{}/", pat_str))
-                || p.ends_with(&format!("/{}", pat_str));
-        }
-    }
-
     let matches = |candidate: &str| {
         // A pattern without `/` matches a name at any depth.
         glob_match(pat_str, candidate)
@@ -557,69 +529,55 @@ fn codeowners_pattern_matches(pattern: &str, path: &str) -> bool {
                 && !pat_str.contains('/')
                 && glob_match(pat_str, candidate.rsplit('/').next().unwrap_or(candidate)))
     };
-    if matches(p) {
+    if !is_dir_pattern && matches(p) {
         return true;
     }
     let last_segment = pat_str.rsplit('/').next().unwrap_or(pat_str);
-    !last_segment.contains(['*', '?'])
+    (is_dir_pattern || !last_segment.contains(['*', '?']))
         && p.match_indices('/')
             .any(|(end, _)| p.get(..end).is_some_and(matches))
 }
 
-/// Simple glob matcher supporting `*` (any non-`/` chars) and `**` (any chars including `/`).
-fn glob_match(pattern: &str, text: &str) -> bool {
-    glob_match_recursive(pattern.as_bytes(), text.as_bytes())
-}
-
-fn glob_match_recursive(pat: &[u8], txt: &[u8]) -> bool {
-    if pat.is_empty() {
-        return txt.is_empty();
+/// Track which character prefixes of `text` match each successive token.
+/// Each token takes one pass, including on a long run of wildcards. No
+/// recursion or indexing into a potentially multibyte file name is needed.
+fn glob_match(mut pattern: &str, text: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern == text;
     }
-
-    // Handle `**`
-    if pat.len() >= 2 && pat[0] == b'*' && pat[1] == b'*' {
-        // `**/` or `**` at end
-        let rest = if pat.len() >= 3 && pat[2] == b'/' {
-            &pat[3..]
+    let mut empty = true;
+    let mut prefixes = vec![false; text.chars().count()];
+    while let Some(token) = pattern.chars().next() {
+        if let Some(rest) = pattern.strip_prefix("**/") {
+            // This token can consume zero or more complete directories.
+            // It cannot stop inside a name, e.g. **/logs in catalogs/.
+            let mut reachable = empty;
+            for (matched, ch) in prefixes.iter_mut().zip(text.chars()) {
+                let before = *matched;
+                *matched |= reachable && ch == '/';
+                reachable |= before;
+            }
+            pattern = rest;
+        } else if let Some(rest) = pattern.strip_prefix('*') {
+            let across_directories = rest.starts_with('*');
+            let mut previous = empty;
+            for (matched, ch) in prefixes.iter_mut().zip(text.chars()) {
+                *matched |= previous && (across_directories || ch != '/');
+                previous = *matched;
+            }
+            pattern = rest.strip_prefix('*').unwrap_or(rest);
         } else {
-            &pat[2..]
-        };
-        // Try matching rest against every suffix of txt
-        for i in 0..=txt.len() {
-            if glob_match_recursive(rest, &txt[i..]) {
-                return true;
+            let mut previous = std::mem::take(&mut empty);
+            for (matched, ch) in prefixes.iter_mut().zip(text.chars()) {
+                let accepts = if token == '?' { ch != '/' } else { token == ch };
+                previous = std::mem::replace(matched, previous && accepts);
             }
+            let mut chars = pattern.chars();
+            chars.next();
+            pattern = chars.as_str();
         }
-        return false;
     }
-
-    // Handle single `*`
-    if pat[0] == b'*' {
-        // Match any sequence of non-`/` characters
-        for i in 0..=txt.len() {
-            if i > 0 && txt[i - 1] == b'/' {
-                break;
-            }
-            if glob_match_recursive(&pat[1..], &txt[i..]) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // Handle `?`
-    if pat[0] == b'?' {
-        if txt.is_empty() || txt[0] == b'/' {
-            return false;
-        }
-        return glob_match_recursive(&pat[1..], &txt[1..]);
-    }
-
-    // Literal character match
-    if txt.is_empty() || pat[0] != txt[0] {
-        return false;
-    }
-    glob_match_recursive(&pat[1..], &txt[1..])
+    prefixes.last().copied().unwrap_or(empty)
 }
 
 /// Given parsed CODEOWNERS rules and a file path, return the matching owner.
@@ -779,12 +737,12 @@ impl HistoryPort for GitAdapter {
             eprintln!("warning: git log for blame frequency failed: {err}");
             Vec::new()
         });
-        let mut counts = count_authors(&commits, requested);
+        let counts = count_authors(&commits, requested);
         Ok(paths
             .iter()
             .map(|path| {
                 let author = counts
-                    .remove(path.as_str())
+                    .get(path.as_str())
                     .into_iter()
                     .flatten()
                     // Break ties by name so the same history always yields the same hint.
@@ -1233,6 +1191,14 @@ mod tests {
             ("docs", "docs/guide.md", true),
             ("docs", "crates/x/docs/deep/guide.md", true),
             ("**/logs", "build/logs/today/a.txt", true),
+            ("**/logs", "logs/guide.md", true),
+            ("**/logs", "catalogs/guide.md", false),
+            ("build/**/logs", "build/catalogs/guide.md", false),
+            ("build/**/logs", "build/logs/guide.md", true),
+            ("**/logs/", "tools/logs/guide.md", true),
+            ("**/logs/", "tools/catalogs/guide.md", false),
+            ("crates/?/docs", "crates/é/docs/guide.md", true),
+            ("docs", " docs/guide.md", false),
             ("/crates/payments", "crates/payments2/src/lib.rs", false),
             ("/docs", "crates/x/docs/guide.md", false),
             ("docs/*", "docs/a.md", true),
@@ -1446,6 +1412,34 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn changed_paths_refuses_lossy_file_names() -> TestResult {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path();
+        git_cmd(repo, &["init"])?;
+        git_cmd(repo, &["config", "user.email", "test@test.com"])?;
+        git_cmd(repo, &["config", "user.name", "Test"])?;
+        git_cmd(repo, &["commit", "--allow-empty", "-m", "initial"])?;
+        let from = CommitId(git_cmd(repo, &["rev-parse", "HEAD"])?);
+        for name in [b"file-\xfe", b"file-\xff"] {
+            fs::write(
+                repo.join(std::ffi::OsStr::from_bytes(name)),
+                b"different names",
+            )?;
+        }
+        git_cmd(repo, &["add", "."])?;
+        git_cmd(repo, &["commit", "-m", "non-UTF-8 names"])?;
+        let to = CommitId(git_cmd(repo, &["rev-parse", "HEAD"])?);
+        let result = GitAdapter::new(repo)?.changed_paths(&from, &to);
+        faultline_fixtures::ensure!(
+            matches!(&result, Err(FaultlineError::Git(message)) if message.contains("UTF-8")),
+            "a lossy diff cannot identify the two paths: {result:?}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn changed_paths_empty_diff_returns_empty_vec() -> TestResult {
         let tmp = tempfile::tempdir()?;
@@ -1522,6 +1516,16 @@ mod env_validation_tests {
             {
                 return Err("an adapter must refuse to remove a foreign checkout".into());
             }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let scratch = root.join(".faultline/scratch");
+            let original = fs::metadata(&scratch)?.permissions();
+            fs::set_permissions(&scratch, fs::Permissions::from_mode(0o300))?;
+            let opened = GitAdapter::new(root);
+            fs::set_permissions(&scratch, original)?;
+            opened?;
         }
         Ok(())
     }
@@ -2149,7 +2153,7 @@ mod codeowners_integration_tests {
         }
 
         let adapter = GitAdapter::new(repo.dir.path())?;
-        let paths = vec!["file.txt".to_string()];
+        let paths = vec!["file.txt".to_string(), "file.txt".to_string()];
         // Hash map order differs per map, so an unstable tie-break shows up
         // across repeated lookups.
         for _ in 0..16 {

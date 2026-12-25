@@ -91,7 +91,10 @@ fn generate_junit_xml(report: &AnalysisReport) -> Result<String, Box<dyn std::er
     // <system-out> with observations summary
     let observations_summary = build_observations_summary(report);
     writer.write_event(Event::Start(BytesStart::new("system-out")))?;
-    writer.write_event(Event::CData(BytesCData::new(&observations_summary)))?;
+    // `]]>` cannot appear inside one CDATA section, so it is split across several.
+    for section in BytesCData::escaped(&observations_summary) {
+        writer.write_event(Event::CData(section))?;
+    }
     writer.write_event(Event::End(BytesEnd::new("system-out")))?;
 
     // </testcase>
@@ -103,7 +106,15 @@ fn generate_junit_xml(report: &AnalysisReport) -> Result<String, Box<dyn std::er
     // </testsuites>
     writer.write_event(Event::End(BytesEnd::new("testsuites")))?;
 
-    String::from_utf8(writer.into_inner().into_inner()).map_err(|e| e.into())
+    // XML 1.0 forbids these characters everywhere, even escaped, and report text
+    // such as author names can carry them.
+    let xml = String::from_utf8(writer.into_inner().into_inner())?;
+    Ok(xml.replace(
+        |c: char| {
+            matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+        },
+        "\u{fffd}",
+    ))
 }
 
 fn build_observations_summary(report: &AnalysisReport) -> String {
@@ -202,6 +213,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn junit_untrusted_text_stays_well_formed()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let mut report = sample_report(LocalizationOutcome::Inconclusive {
+            reasons: vec![AmbiguityReason::MissingPassBoundary],
+        });
+        report.run_id = "run\u{1}".into();
+        report.suspect_surface = vec![SuspectEntry {
+            path: "fixtures/a[b[0]]>c.txt".into(),
+            priority_score: 100,
+            surface_kind: "other".into(),
+            change_status: ChangeStatus::Modified,
+            is_execution_surface: false,
+            owner_hint: Some("A\u{1b}[31m\u{ffff}\tB".into()),
+        }];
+
+        let xml = to_junit_xml(&report, &RedactionPolicy::none())?;
+        faultline_fixtures::ensure!(xml.contains("classname=\"faultline.run\u{fffd}\""));
+
+        // Read system-out back the way a consumer does, joining its CDATA sections.
+        let mut reader = quick_xml::Reader::from_str(&xml);
+        let mut in_system_out = false;
+        let mut system_out = String::new();
+        loop {
+            match reader.read_event()? {
+                Event::Start(tag) if tag.name().as_ref() == b"system-out" => in_system_out = true,
+                Event::End(tag) if tag.name().as_ref() == b"system-out" => in_system_out = false,
+                Event::CData(data) => system_out.push_str(&data.decode()?),
+                Event::Text(text) if in_system_out => system_out.push_str(&text.decode()?),
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        faultline_fixtures::ensure!(
+            system_out.ends_with(
+                "[100] fixtures/a[b[0]]>c.txt (other, Modified) \
+                 owner=A\u{fffd}[31m\u{fffd}\tB"
+            ),
+            "system-out must survive the round trip; got:\n{system_out}"
+        );
+        Ok(())
+    }
     #[test]
     fn junit_first_bad_has_failure_element() -> std::result::Result<(), Box<dyn std::error::Error>>
     {

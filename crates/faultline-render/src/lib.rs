@@ -380,6 +380,23 @@ impl ReportRenderer {
     }
 }
 
+/// Render Git names on one Markdown table row. Keep the original path in JSON.
+fn markdown_cell(value: &str) -> String {
+    let mut cell = String::new();
+    for ch in value.chars() {
+        match ch {
+            '\\' => cell.push_str("\\\\"),
+            '|' => cell.push_str("\\|"),
+            '`' => cell.push_str("\\x60"),
+            '<' => cell.push_str("\\x3c"),
+            '>' => cell.push_str("\\x3e"),
+            c if c.is_control() => cell.extend(c.escape_default()),
+            c => cell.push(c),
+        }
+    }
+    cell
+}
+
 /// Render a Markdown dossier from an analysis report.
 /// Applies `redact_report()` under `policy` before rendering, so the emitted
 /// markdown never contains env values or known secret patterns. Never fails —
@@ -456,11 +473,11 @@ pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> Str
             md.push_str(&format!(
                 "| {} | `{}`{} | {} | {:?} | {} |\n",
                 entry.priority_score,
-                entry.path,
+                markdown_cell(&entry.path),
                 exec_marker,
-                entry.surface_kind,
+                markdown_cell(&entry.surface_kind),
                 entry.change_status,
-                owner
+                markdown_cell(owner)
             ));
         }
         md.push('\n');
@@ -628,6 +645,25 @@ mod tests {
     // #44 (regression): render_markdown honors its RedactionPolicy. An
     // unredacted report with a secret in a rendered field must come out
     // scrubbed under default_safe and preserved under none().
+    #[test]
+    fn markdown_keeps_a_hostile_file_name_in_one_cell() -> TestResult {
+        let mut report = canonical_fixture_report();
+        let entry = report
+            .suspect_surface
+            .first_mut()
+            .ok_or("missing suspect")?;
+        entry.path = "line\nnext\r|name`\u{1}end".into();
+        entry.owner_hint = Some("team|one\nnext".into());
+        let md = render_markdown(&report, &RedactionPolicy::default_safe());
+        faultline_fixtures::ensure!(
+            !md.contains("line\nnext") && !md.contains("team|one") && !md.contains('\u{1}')
+        );
+        faultline_fixtures::ensure!(
+            md.contains("line") && md.contains("next") && md.contains("end")
+        );
+        Ok(())
+    }
+
     #[test]
     fn render_markdown_honors_policy_scrubbing_owner_hint_secret() {
         let mut report = sample_report();

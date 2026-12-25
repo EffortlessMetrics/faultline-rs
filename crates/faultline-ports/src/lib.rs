@@ -7,6 +7,28 @@ use faultline_types::{
     RevisionSequence, RevisionSpec, RunHandle,
 };
 
+/// Variables that bind Git to one particular repository, as listed by
+/// `git rev-parse --local-env-vars`. A commit hook, for example, exports them
+/// for its own repository, and an inherited `GIT_INDEX_FILE` would make a
+/// scratch checkout overwrite the user's index. `GIT_CONFIG_PARAMETERS` and
+/// `GIT_CONFIG_COUNT` stay inherited, as Git does for submodules: they carry
+/// settings such as credentials and `safe.directory`, not a location.
+pub const REPOSITORY_GIT_VARIABLES: [&str; 13] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
 pub trait HistoryPort {
     fn linearize(
         &self,

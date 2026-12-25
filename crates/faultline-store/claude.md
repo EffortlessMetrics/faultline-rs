@@ -6,11 +6,11 @@ Primary files:
 - `src/lib.rs`
 
 Responsibilities:
-- Preserve atomic write semantics via `.tmp` + rename.
+- Preserve atomic write semantics using a unique temporary file in the destination directory.
 - Hold the operating system lock on `{root}/{run_id}.lock` from `prepare_run` to `save_report`. Never delete that file; `{run_dir}/.lock` only records the owner's PID for messages.
-- Keep the store's `.gitignore`, because stored evidence is unredacted.
+- Ignore fingerprint directories and their lock files without hiding unrelated files. Keep an existing `.gitignore` unchanged.
 - Keep observation deduplication and deterministic sorting by `sequence_index`.
-- Keep full probe log persistence in `save_probe_logs`.
+- Persist the captured previews in `save_probe_logs`. A truncated stream cannot be reconstructed from a preview.
 
 Validation:
 - `cargo test -p faultline-store`
