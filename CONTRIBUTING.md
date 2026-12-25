@@ -2,10 +2,10 @@
 
 ## Quick Start
 
-**Prerequisites:** Rust stable (edition 2024), Git.
+**Prerequisites:** Rust 1.93 or newer, Git.
 
 ```bash
-git clone https://github.com/<org>/faultline-rs.git
+git clone https://github.com/EffortlessMetrics/faultline-rs.git
 cd faultline-rs
 cargo build --workspace
 cargo test --workspace
@@ -14,10 +14,10 @@ cargo test --workspace
 Verify everything passes end-to-end:
 
 ```bash
-cargo xtask ci-fast   # fmt + clippy + test
+cargo xtask ci-fast   # fmt + clippy + policy gates + tests
 ```
 
-Tool versions are pinned in [.mise.toml](.mise.toml). If you use [mise](https://mise.jdx.dev/), run `mise install` to get the right toolchain.
+If you use [mise](https://mise.jdx.dev/), `mise install` provides stable Rust and `just` from [.mise.toml](.mise.toml).
 
 ## Finding Work
 
@@ -37,7 +37,7 @@ Tool versions are pinned in [.mise.toml](.mise.toml). If you use [mise](https://
 3. **Open a PR** against `main`. PRs should:
    - Have a clear description of what changed and why.
    - Include tests for new behavior.
-   - Pass `ci-fast` (CI runs `ci-full` on PRs, which adds golden snapshot and schema checks).
+   - Pass `ci-fast` (CI runs `ci-full` on PRs, which adds `xtask`'s own tests and the golden snapshot, schema, and scenario atlas checks).
 
 ## Code Style
 
@@ -45,7 +45,8 @@ Tool versions are pinned in [.mise.toml](.mise.toml). If you use [mise](https://
 - No unnecessary abstractions. If a function is only called once and the indirection does not clarify intent, inline it.
 - **Domain crates stay pure** — no I/O, no filesystem, no network. All infrastructure goes through port traits in adapter crates. See [docs/architecture.md](docs/architecture.md).
 - Run `cargo fmt` before committing. CI enforces `cargo fmt --check`.
-- Zero clippy warnings: `cargo clippy --workspace -- -D warnings`.
+- `cargo clippy --workspace` must pass. Deny-level lints fail it; warn-level lints are staged and do not (see [docs/CLIPPY_POLICY.md](docs/CLIPPY_POLICY.md)). Avoid adding new warnings.
+- No panic-family calls such as `unwrap()`, `expect()`, or `panic!()`, in production code or tests. `cargo xtask check-no-panic-family` enforces this; see [docs/NO_PANIC_POLICY.md](docs/NO_PANIC_POLICY.md).
 
 ## Testing Requirements
 
@@ -53,7 +54,7 @@ Every change that adds or modifies behavior needs tests. The specific requiremen
 
 - **Property tests** must use at least 100 cases (`ProptestConfig { cases: 100, .. }`).
 - **Golden/snapshot tests** use [insta](https://insta.rs/). When your change alters an artifact, run `cargo insta review` to accept the new snapshot and commit the updated `.snap` file.
-- **Every new test must have a scenario atlas entry** in [docs/scenarios/scenario_index.md](docs/scenarios/scenario_index.md). CI enforces this.
+- **Every new test must have a scenario atlas entry** in [docs/scenarios/scenario_index.md](docs/scenarios/scenario_index.md). CI enforces this; check locally with `cargo xtask check-scenarios`.
 
 See [TESTING.md](TESTING.md) for the full verification guide, including how to add property tests, fixture scenarios, and golden artifacts.
 
@@ -61,21 +62,24 @@ See [TESTING.md](TESTING.md) for the full verification guide, including how to a
 
 Before requesting review, confirm:
 
-- [ ] `cargo xtask ci-fast` passes (formatting, clippy, tests)
-- [ ] New tests have entries in the [scenario atlas](docs/scenarios/scenario_index.md)
+- [ ] `cargo xtask ci-fast` passes (formatting, clippy, policy gates, tests)
+- [ ] New tests have entries in the [scenario atlas](docs/scenarios/scenario_index.md) and `cargo xtask check-scenarios` passes
 - [ ] Golden snapshots are updated if artifact output changed (`cargo insta review`)
-- [ ] No clippy warnings
+- [ ] No new clippy warnings
 - [ ] Domain crates remain free of I/O dependencies
 
 ## Architecture Quick Reference
 
-faultline-rs uses a **hexagonal (ports-and-adapters) architecture** across 15 crates:
+faultline-rs uses a **hexagonal (ports-and-adapters) architecture**. The workspace has 18 crates, 15 of them published:
 
 - **Domain crates** (`faultline-codes`, `faultline-types`, `faultline-localization`, `faultline-surface`) contain pure logic with no I/O.
 - **Port traits** (`faultline-ports`) define outbound interfaces.
 - **Adapter crates** (`faultline-git`, `faultline-probe-exec`, `faultline-store`, `faultline-render`, `faultline-sarif`, `faultline-junit`) implement ports with real infrastructure.
 - **Application** (`faultline-app`) orchestrates domain logic through ports.
+- **Merge-queue controller** (`faultline-queue`) builds queue diagnosis and recovery planning on top of the application crate.
+- **Report loader** (`faultline-loader`) finds and loads saved reports for the CLI and `xtask`.
 - **Entry** (`faultline-rs`) wires adapters to ports and runs the CLI.
+- **Private crates** (`faultline-fixtures`, `faultline-qual`, `xtask`) hold test fixtures, qualification tests, and repo tooling.
 
 Dependencies always point inward: adapters depend on ports and types, never the reverse.
 

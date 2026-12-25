@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -175,58 +175,75 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="how-to-use-the-reproduce-subcommand"><a class="header" href="#how-to-use-the-reproduce-subcommand">How to Use the Reproduce Subcommand</a></h1>
-<p>This guide explains how to use <code>faultline-rs reproduce</code> to re-run a specific probe from a completed faultline run.</p>
+<p>This guide explains how to use <code>faultline-rs reproduce</code> to get the recorded details of a probe from a completed run, and a script that repeats it. The command itself does not check out a commit or run the predicate.</p>
 <h2 id="when-to-use-reproduce"><a class="header" href="#when-to-use-reproduce">When to use reproduce</a></h2>
 <p>Use the reproduce subcommand when:</p>
 <ul>
 <li>You want to manually verify a result at a specific commit</li>
 <li>You need to debug why a predicate passed or failed at a boundary commit</li>
-<li>You want to share exact reproduction steps with a colleague</li>
+<li>You want to share reproduction steps with a colleague</li>
 </ul>
 <h2 id="step-1-run-faultline-and-note-the-output-directory"><a class="header" href="#step-1-run-faultline-and-note-the-output-directory">Step 1: Run faultline and note the output directory</a></h2>
 <pre><code class="language-bash">faultline-rs --repo . --good v1.0 --bad main \
   --cmd "cargo test" --output-dir regression-report
 </code></pre>
-<h2 id="step-2-reproduce-the-boundary-commits"><a class="header" href="#step-2-reproduce-the-boundary-commits">Step 2: Reproduce the boundary commits</a></h2>
-<p>By default, <code>reproduce</code> targets the boundary commits (the last-good and first-bad):</p>
+<h2 id="step-2-show-the-boundary-probes"><a class="header" href="#step-2-show-the-boundary-probes">Step 2: Show the boundary probes</a></h2>
+<p>By default, <code>reproduce</code> selects the boundary commits (the last-good and first-bad):</p>
 <pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report
 </code></pre>
-<p>This checks out the boundary commit, sets the environment, and runs the predicate.</p>
-<h2 id="step-3-reproduce-a-specific-commit"><a class="header" href="#step-3-reproduce-a-specific-commit">Step 3: Reproduce a specific commit</a></h2>
-<p>To reproduce the probe for a specific commit:</p>
+<p>This prints each commit with its timeout, working directory, predicate, and environment variables. If the outcome is <code>Inconclusive</code>, it prints every probed commit.</p>
+<h2 id="step-3-select-a-specific-commit"><a class="header" href="#step-3-select-a-specific-commit">Step 3: Select a specific commit</a></h2>
+<p>To show the probe for a specific commit, give its full SHA or an unambiguous prefix of at least 4 characters:</p>
 <pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234
 </code></pre>
-<h2 id="step-4-generate-a-shell-script-instead"><a class="header" href="#step-4-generate-a-shell-script-instead">Step 4: Generate a shell script instead</a></h2>
-<p>Use <code>--shell</code> to emit a POSIX shell script to stdout instead of executing the probe:</p>
+<h2 id="step-4-generate-a-shell-script"><a class="header" href="#step-4-generate-a-shell-script">Step 4: Generate a shell script</a></h2>
+<p>Use <code>--shell</code> to print a POSIX shell script instead of the summary:</p>
 <pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell
 </code></pre>
 <p>The script includes:</p>
 <ul>
-<li><code>cd</code> to the working directory</li>
+<li><code>cd</code> to the root of the repository that was analysed</li>
 <li><code>git checkout</code> of the target commit</li>
-<li>Environment variable exports</li>
+<li>Environment variables, with recorded values left out by default</li>
 <li>The predicate command with timeout</li>
 </ul>
+<p>The script changes the checkout it runs in: it leaves that repository at the target commit with a detached <code>HEAD</code>. Commit or stash your work first, and return to your branch afterwards with <code>git switch &lt;branch&gt;</code>. To keep your own checkout as it is, change the <code>cd</code> line to another clone.</p>
 <p>You can save this script, share it, or modify it for debugging:</p>
 <pre><code class="language-bash">faultline-rs reproduce --run-dir regression-report --commit abc1234 --shell &gt; repro.sh
 chmod +x repro.sh
 ./repro.sh
 </code></pre>
+<p>With <code>--shell</code> and no <code>--commit</code>, the output is one script that runs each selected commit in turn, prints <code>&lt;sha&gt;: exit N</code> for each, and exits nonzero if any of them did.</p>
+<h2 id="step-5-supply-redacted-values"><a class="header" href="#step-5-supply-redacted-values">Step 5: Supply redacted values</a></h2>
+<p>Environment values are redacted by default. The script then exits <code>125</code> with a message until you set those variables yourself:</p>
+<pre><code class="language-bash">API_URL=http://localhost:8080 ./repro.sh
+</code></pre>
+<p>It uses any value already set in the calling environment and says so on standard error.</p>
+<p>If a secret in the predicate was scrubbed, the script also refuses to run until you restore the value and remove the check. To generate a script with the raw values, read the stored run instead of the shareable report. The flags go before the subcommand:</p>
+<pre><code class="language-bash">faultline-rs --unsafe-include-env --unsafe-include-output \
+  reproduce --run-dir .faultline/runs/&lt;run-id&gt; --shell
+</code></pre>
+<p>The run id is printed at the end of each run. These flags cannot recover values from an <code>analysis.json</code> that is already redacted, and the resulting script should not be shared.</p>
 <h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
 <p>Each faultline run generates a <code>ReproductionCapsule</code> for every probed commit. The capsule captures:</p>
 <ul>
 <li>The exact commit SHA</li>
 <li>The predicate command (program or shell command)</li>
-<li>Environment variables</li>
-<li>Working directory</li>
+<li>Environment variables set with <code>--env</code></li>
+<li>The root of the analysed repository, as the working directory</li>
 <li>Timeout in seconds</li>
 </ul>
-<p>The <code>reproduce</code> subcommand reads the report from the run directory, finds the capsule for the requested commit, and either executes it or emits it as a script.</p>
+<p>The <code>reproduce</code> subcommand reads the report from the run directory, finds the capsule for the requested commit, and prints it as a summary or as a script.</p>
 <h2 id="notes"><a class="header" href="#notes">Notes</a></h2>
 <ul>
-<li>If no <code>--commit</code> is specified, faultline reproduces the boundary commits by default.</li>
 <li>Shell-special characters in predicate arguments and environment values are escaped in the generated script.</li>
-<li>The run directory must contain a valid <code>analysis.json</code> report.</li>
+<li>The run directory must contain a valid <code>analysis.json</code> or <code>report.json</code>.</li>
+<li>The script runs in the repository itself, not in a clean probe checkout. Untracked files, build output, and submodules you have there can change the result.</li>
+<li>The script needs a POSIX shell and the <code>timeout</code> command. Without <code>timeout</code>, for example on a default macOS installation, remove <code>timeout N</code> from the predicate command at the end.</li>
+<li><code>cmd</code> and PowerShell predicates need a host that has those shells, such as Git Bash on Windows; elsewhere the script exits <code>125</code>. Run a <code>cmd</code> predicate that contains double quotes or line breaks directly in <code>cmd</code>, and a PowerShell predicate that begins with <code>using</code> or <code>param</code> directly in PowerShell.</li>
+<li>The predicate gets empty standard input from <code>/dev/null</code>. If it read input when it was probed, which is possible on Linux and macOS, change that redirect at the end of the script.</li>
+<li>After a PowerShell predicate, the script adds the same exit handling that Faultline uses, so a failed native command keeps its exit code, such as <code>125</code>.</li>
+<li>In Git Bash, the script sets <code>MSYS2_ARG_CONV_EXCL</code> and <code>MSYS2_ENV_CONV_EXCL</code> so that recorded values are not rewritten as Windows paths. A program run with <code>--program</code> inherits these settings.</li>
 </ul>
 
                     </main>

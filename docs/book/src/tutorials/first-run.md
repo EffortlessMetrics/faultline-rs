@@ -9,13 +9,14 @@ Choose a command you can run repeatedly at older commits. Confirm that it passes
 at your good commit and fails at your bad commit. If `cargo test` captures the
 problem, use that same command throughout the investigation.
 
-You need Git and Rust 1.93 or newer. Install the initial release:
+You need Git 2.33 or newer and Rust 1.93 or newer. Install version
+0.1.0:
 
 ```bash
-cargo install faultline-rs --version 0.0.1 --locked
+cargo install faultline-rs --version 0.1.0 --locked
 ```
 
-If the release is not yet available, [build from source](https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md).
+You can also [build from source](https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md).
 The executable is named `faultline-rs`.
 
 ## Run the investigation
@@ -27,11 +28,22 @@ check passes. Use `HEAD` as the bad commit only if the check fails there:
 faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
 ```
 
+If the history between the two commits contains merged branches, the run may stop
+and ask you to add `--first-parent`. The good commit must then be on the main line
+of the bad commit.
+
 For a different check, replace `cargo test` with your command. Choose the shell
 with `--shell` when needed. To run a program directly, use `--program` and supply
 each argument with `--arg`.
 The [command contract](../reference/predicate-contract.md) explains passing,
 failing, skipped and timed-out checks.
+
+Each check runs in a fresh checkout of the commit being tested. Untracked and
+ignored files are not there, so give a helper script its absolute path. Tools
+that look for configuration in parent directories can still find files from your
+own checkout. If your project has submodules, or a check passes by hand but fails
+at the good commit, read
+[where each probe runs](../explanations/localization.md#where-each-probe-runs).
 
 ## Read the evidence
 
@@ -51,13 +63,18 @@ a range rather than one commit.
 
 ## Improve or share the run
 
-- Use `--retries` for a command that sometimes changes its result.
-- Repeated investigations can reuse previous results. Fresh rechecks are not
-  currently available through the command; see the
-  [rerun limitation](../reference/cli-flags.md#run-mode-flags).
+- Use `--retries` for a command that sometimes changes its result; see
+  [flake retries](../howto/use-flake-retries.md).
+- Repeating the same command reuses its previous results. After you fix the
+  environment the check needs, add `--force` to run every check again, or
+  `--fresh` to delete the saved run and start over; see
+  [run mode flags](../reference/cli-flags.md#run-mode-flags).
 - Use `--output-dir` to keep separate investigations in different folders.
 - Review reports before sharing them, even though common secret patterns and
   environment values are scrubbed by default.
+- Do not share `.faultline/runs/` in the repository you investigated. It keeps
+  unredacted commands, environment values and output so that a run can resume.
+  Git ignores it automatically.
 
 See [CLI options](../reference/cli-flags.md) for the full command reference.
 For automated consumers, use the [report reference](../reference/artifact-schema.md).

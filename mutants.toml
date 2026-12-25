@@ -1,22 +1,24 @@
 # Mutation testing configuration for cargo-mutants.
 # Invoked via: cargo xtask mutants
-# Which runs:  cargo mutants -- --lib
+# Which runs:  cargo mutants --config mutants.toml -- --lib
 #
-# This file provides additional configuration for cargo-mutants.
+# cargo-mutants reads only .cargo/mutants.toml by default, so a direct
+# `cargo mutants` invocation must pass --config to use this file.
 # Covers domain core, adapter, and export crates.
 
 # Timeout multiplier for mutant test runs (relative to baseline).
 timeout_multiplier = 2.0
 
+# Mutant names are path-based, so select files rather than module paths.
 # Examine domain core + adapter + export crates.
-examine_re = [
-    "faultline_localization::",
-    "faultline_app::",
-    "faultline_git::",
-    "faultline_probe_exec::",
-    "faultline_store::",
-    "faultline_render::",
-    "faultline_sarif::",
-    "faultline_junit::",
-    "faultline_surface::",
+examine_globs = [
+    "crates/faultline-localization/src/**/*.rs",
+    "crates/faultline-app/src/**/*.rs",
+    "crates/faultline-git/src/**/*.rs",
+    "crates/faultline-probe-exec/src/**/*.rs",
+    "crates/faultline-store/src/**/*.rs",
+    "crates/faultline-render/src/**/*.rs",
+    "crates/faultline-sarif/src/**/*.rs",
+    "crates/faultline-junit/src/**/*.rs",
+    "crates/faultline-surface/src/**/*.rs",
 ]

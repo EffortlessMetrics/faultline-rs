@@ -20,6 +20,9 @@ Check it with:
 cargo xtask badges --check
 ```
 
+RIPR scores differ by platform, so `--check` compares only on Linux and is
+skipped with a warning elsewhere. Regenerate the committed badge on Linux.
+
 The badge is intentionally narrow. It does not claim coverage, mutation success,
 correctness, release readiness, or PR merge readiness.
 

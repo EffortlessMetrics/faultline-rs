@@ -454,7 +454,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Stop early only if a contradiction is observed. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
+          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Continues after a contradiction so the whole sequence is classified, not just the first anomaly. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
           "type": "string",
           "enum": [
             "exhaustive"

@@ -1,4 +1,5 @@
-use clap::{Parser, Subcommand};
+use clap::parser::ValueSource;
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use faultline_app::{FaultlineApp, LocalizeOptions};
 use faultline_codes::{OperatorCode, ProbeKind};
 use faultline_git::GitAdapter;
@@ -10,9 +11,9 @@ use faultline_queue::{
 use faultline_render::ReportRenderer;
 use faultline_store::FileRunStore;
 use faultline_types::{
-    AnalysisRequest, FaultlineError, FlakePolicy, HistoryMode, LocalizationOutcome,
-    MonotonicityCheck, ProbeSpec, RedactionPolicy, RevisionSpec, RunComparison, SearchPolicy,
-    ShellKind,
+    AnalysisReport, AnalysisRequest, CommitId, FaultlineError, FlakePolicy, HistoryMode,
+    LocalizationOutcome, MonotonicityCheck, ProbeSpec, RedactionPolicy, ReproductionCapsule,
+    RevisionSpec, RunComparison, SearchPolicy, ShellKind,
 };
 use std::path::{Path, PathBuf};
 
@@ -60,16 +61,18 @@ struct Cli {
     #[arg(long, default_value_t = 64)]
     max_probes: usize,
 
-    /// Alias for `--monotonicity sample` (at most 8 extra probes). Off by
+    /// Alias for `--monotonicity sample` (at most 8 sampling probes). Off by
     /// default so a plain boundary search stays cheap. Conflicts with an
     /// explicit `--monotonicity`.
     #[arg(long, default_value_t = false)]
     verify_monotonicity: bool,
 
-    /// Non-monotonic verification mode: off (default), sample (8 probes),
-    /// sample:N (at most N probes), or exhaustive (probe every unobserved
-    /// revision). Finding a contradiction reports an explicit non-monotonic
-    /// window; sampling without one does not prove its absence.
+    /// Non-monotonic verification mode: off (default), sample (8 sampling
+    /// probes), sample:N (at most N sampling probes), or exhaustive (probe
+    /// every unobserved revision). Finding a contradiction reports an explicit
+    /// non-monotonic window; sampling without one does not prove its absence.
+    /// After a sampled contradiction, narrowing resumes within `--max-probes`,
+    /// so more than N extra probes may run.
     #[arg(long, value_parser = parse_monotonicity)]
     monotonicity: Option<MonotonicityCheck>,
 
@@ -435,8 +438,14 @@ fn validate_stability_threshold(value: f64) -> std::result::Result<(), Faultline
 fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     // Parse errors are bad invocations (exit 4), not execution failures;
     // help and version are successful exits (0).
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
+    let parsed = Cli::command().try_get_matches().and_then(|matches| {
+        let cli = Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut Cli::command()))?;
+        // An explicit `--repo .` must differ from the default value.
+        let repo_is_explicit = matches.value_source("repo") == Some(ValueSource::CommandLine);
+        Ok((cli, repo_is_explicit))
+    });
+    let (cli, repo_is_explicit) = match parsed {
+        Ok(parsed) => parsed,
         Err(err) => {
             use clap::error::ErrorKind;
             if matches!(
@@ -487,7 +496,9 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
                 format,
                 &policy,
             ),
-            Commands::Queue { command } => run_queue(cli.repo, command),
+            Commands::Queue { command } => {
+                run_queue(repo_is_explicit.then_some(cli.repo), command, &policy)
+            }
         };
     }
 
@@ -570,11 +581,7 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     let git = GitAdapter::new(&cli.repo)?;
     let store = FileRunStore::new(cli.repo.join(".faultline").join("runs"))?;
     #[cfg(target_os = "linux")]
-    let interrupt = if ExecProbeAdapter::uses_owned_process_group() {
-        Some(interrupt::Interrupt::install()?)
-    } else {
-        None
-    };
+    let interrupt = interrupt::Interrupt::install()?;
     #[cfg(target_os = "linux")]
     let probe =
         ExecProbeAdapter::with_cancellation(interrupt.as_ref().map(interrupt::Interrupt::flag));
@@ -588,16 +595,8 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     };
     let result = app.localize_with_options(request, options);
     #[cfg(target_os = "linux")]
-    if let Some(interrupt) = interrupt {
-        let interrupted = interrupt.received();
-        drop(interrupt);
-        if interrupted {
-            match result {
-                Ok(_) => eprintln!("faultline-rs: interrupted"),
-                Err(ref err) => eprintln!("faultline-rs: interrupted: {err}"),
-            }
-            return Ok(128 + libc::SIGINT);
-        }
+    if let Some(code) = interrupt.and_then(|interrupt| interrupt.finish(&result)) {
+        return Ok(code);
     }
     let localized = match result {
         Ok(result) => result,
@@ -613,6 +612,13 @@ fn try_main() -> Result<i32, Box<dyn std::error::Error>> {
     let renderer = ReportRenderer::new(&cli.output_dir);
     let rendered_html = if cli.no_render {
         renderer.render_json_only_with_policy(&localized.report, &policy)?;
+        // --no-render skips only the HTML report.
+        if cli.markdown {
+            std::fs::write(
+                renderer.output_dir().join("dossier.md"),
+                faultline_render::render_markdown(&localized.report, &policy),
+            )?;
+        }
         false
     } else if cli.markdown {
         renderer.render_with_markdown_and_policy(&localized.report, &policy)?;
@@ -660,14 +666,14 @@ fn write_json<T: serde::Serialize>(
 
 fn load_queue_manifest(
     path: &Path,
-    repo_override: &Path,
+    repo_override: Option<&Path>,
 ) -> Result<QueueDiagnosisRequest, Box<dyn std::error::Error>> {
     let raw = std::fs::read_to_string(path)?;
     let mut request: QueueDiagnosisRequest = serde_json::from_str(&raw).map_err(|err| {
         FaultlineError::InvalidInput(format!("invalid queue manifest {}: {err}", path.display()))
     })?;
-    if repo_override != Path::new(".") {
-        request.repo_root = repo_override.to_path_buf();
+    if let Some(repo) = repo_override {
+        request.repo_root = repo.to_path_buf();
     }
     Ok(request)
 }
@@ -719,16 +725,29 @@ fn queue_verification_exit_code(artifact: &RecoveryVerificationArtifact) -> i32 
 
 /// Run `queue diagnose` or `queue verify` without mutating any external queue.
 fn run_queue(
-    repo_override: PathBuf,
+    repo_override: Option<PathBuf>,
     command: QueueCommands,
+    policy: &RedactionPolicy,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     match command {
         QueueCommands::Diagnose { manifest, output } => {
-            let request = load_queue_manifest(&manifest, &repo_override)?;
+            let request = load_queue_manifest(&manifest, repo_override.as_deref())?;
             let git = GitAdapter::new(&request.repo_root)?;
+            #[cfg(target_os = "linux")]
+            let interrupt = interrupt::Interrupt::install()?;
+            #[cfg(target_os = "linux")]
+            let probe = ExecProbeAdapter::with_cancellation(
+                interrupt.as_ref().map(interrupt::Interrupt::flag),
+            );
+            #[cfg(not(target_os = "linux"))]
             let probe = ExecProbeAdapter;
             let controller = QueueController::new(&git, &git, &probe, &git);
-            let report = controller.recover(&request)?;
+            let result = controller.recover(&request);
+            #[cfg(target_os = "linux")]
+            if let Some(code) = interrupt.and_then(|interrupt| interrupt.finish(&result)) {
+                return Ok(code);
+            }
+            let report = result?.redacted(policy);
             write_json(&output, &report)?;
             println!("schema       {}", report.schema_version);
             println!("fingerprint  {}", report.diagnosis.evidence_fingerprint);
@@ -748,12 +767,24 @@ fn run_queue(
             plan,
             output,
         } => {
-            let request = load_queue_manifest(&manifest, &repo_override)?;
+            let request = load_queue_manifest(&manifest, repo_override.as_deref())?;
             let plan = load_recovery_plan(&plan)?;
             let git = GitAdapter::new(&request.repo_root)?;
+            #[cfg(target_os = "linux")]
+            let interrupt = interrupt::Interrupt::install()?;
+            #[cfg(target_os = "linux")]
+            let probe = ExecProbeAdapter::with_cancellation(
+                interrupt.as_ref().map(interrupt::Interrupt::flag),
+            );
+            #[cfg(not(target_os = "linux"))]
             let probe = ExecProbeAdapter;
             let controller = QueueController::new(&git, &git, &probe, &git);
-            let artifact = controller.verify_recovery_artifact(&request, &plan)?;
+            let result = controller.verify_recovery_artifact(&request, &plan);
+            #[cfg(target_os = "linux")]
+            if let Some(code) = interrupt.and_then(|interrupt| interrupt.finish(&result)) {
+                return Ok(code);
+            }
+            let artifact = result?;
             write_json(&output, &artifact)?;
             println!("schema       {}", artifact.schema_version);
             println!("fingerprint  {}", artifact.current_evidence_fingerprint);
@@ -762,6 +793,63 @@ fn run_queue(
             Ok(queue_verification_exit_code(&artifact))
         }
     }
+}
+
+/// Shortest accepted `--commit` abbreviation, the same minimum as Git.
+const MIN_COMMIT_PREFIX: usize = 4;
+
+/// Resolve a full or abbreviated `--commit` against every commit the report
+/// knows, including unprobed ones, so an abbreviation that Git would call
+/// ambiguous in this range never selects a capsule.
+fn resolve_reported_commit<'a>(
+    report: &'a AnalysisReport,
+    requested: &str,
+) -> Result<Option<&'a CommitId>, FaultlineError> {
+    let known = || {
+        let capsules = report.reproduction_capsules.iter().map(|c| &c.commit);
+        capsules.chain(&report.sequence.revisions)
+    };
+    if let Some(exact) = known().find(|commit| commit.0 == requested) {
+        return Ok(Some(exact));
+    }
+    if requested.len() < MIN_COMMIT_PREFIX {
+        return Ok(None);
+    }
+    let prefix = requested.to_ascii_lowercase();
+    let mut matches: Vec<&CommitId> = known().filter(|c| c.0.starts_with(&prefix)).collect();
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    matches.dedup();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [commit] => Ok(Some(commit)),
+        _ => {
+            let candidates: Vec<&str> = matches.iter().map(|c| c.0.as_str()).collect();
+            Err(FaultlineError::InvalidInput(format!(
+                "ambiguous --commit '{requested}': matches {}",
+                candidates.join(", ")
+            )))
+        }
+    }
+}
+
+/// Join several capsule scripts so each one runs. Every script uses `set -e`
+/// and ends with its predicate, so a plain concatenation stops at the first
+/// failing commit. Each runs in its own subshell as a standalone command:
+/// testing the subshell with `if`, `&&` or `||` would disable its `set -e`, and
+/// a failed checkout would then run the predicate on the wrong commit. The braces
+/// make the shell read the whole script before it runs anything: when the script
+/// is piped into a shell, a predicate that reads stdin would consume the rest.
+fn join_capsule_scripts(capsules: &[&ReproductionCapsule], policy: &RedactionPolicy) -> String {
+    let mut joined = String::from("#!/bin/sh\n{\nset +e\nstatus=0\n");
+    for capsule in capsules {
+        joined.push_str(&format!(
+            "\n(\n{}\n)\nrc=$?\nprintf '%s: exit %s\\n' '{}' \"$rc\"\n[ \"$rc\" -eq 0 ] || status=$rc\n",
+            capsule.to_shell_script_with_policy(policy),
+            capsule.commit.0.replace('\'', r"'\''"),
+        ));
+    }
+    joined.push_str("\nexit \"$status\"\n}\n");
+    joined
 }
 
 /// Run the `reproduce` subcommand.
@@ -775,19 +863,22 @@ fn run_reproduce(
     for diag in &located.diagnostics {
         eprintln!("faultline-rs: {}", diag);
     }
-    let report = located.report;
+    // The loader prefers the unredacted report.json, so apply the policy before
+    // printing anything from it.
+    let report = faultline_types::redact_report(&located.report, policy);
 
     if report.reproduction_capsules.is_empty() {
         eprintln!("faultline-rs: no reproduction capsules in report");
         return Ok(exit_code_for_operator_code(OperatorCode::ExecutionError));
     }
 
-    let capsules: Vec<&faultline_types::ReproductionCapsule> = if let Some(ref sha) = commit {
+    let capsules: Vec<&ReproductionCapsule> = if let Some(ref sha) = commit {
         // Find capsule(s) matching the given commit
+        let resolved = resolve_reported_commit(&report, sha)?;
         report
             .reproduction_capsules
             .iter()
-            .filter(|c| c.commit.0 == *sha)
+            .filter(|c| Some(&c.commit) == resolved)
             .collect()
     } else {
         // Default: boundary commits
@@ -814,6 +905,11 @@ fn run_reproduce(
         return Ok(exit_code_for_operator_code(OperatorCode::ExecutionError));
     }
 
+    if shell && capsules.len() > 1 {
+        print!("{}", join_capsule_scripts(&capsules, policy));
+        return Ok(0);
+    }
+
     for capsule in &capsules {
         if shell {
             print!("{}", capsule.to_shell_script_with_policy(policy));
@@ -830,18 +926,19 @@ fn run_reproduce(
                     };
                     println!("predicate {}", cmd_str);
                 }
-                ProbeSpec::Shell { script, .. } => {
-                    println!("predicate sh -c '{}'", script);
+                ProbeSpec::Shell { shell, script, .. } => {
+                    let interpreter = match shell {
+                        ShellKind::Default => "(platform default shell)",
+                        ShellKind::PosixSh => "sh -c",
+                        ShellKind::Cmd => "cmd /C",
+                        ShellKind::PowerShell => "powershell -Command",
+                    };
+                    println!("predicate {} '{}'", interpreter, script);
                 }
             }
             if !capsule.env.is_empty() {
                 for (key, value) in &capsule.env {
-                    let display_value = if policy.redact_env {
-                        "[REDACTED]".to_string()
-                    } else {
-                        value.clone()
-                    };
-                    println!("env       {}={}", key, display_value);
+                    println!("env       {}={}", key, value);
                 }
             }
             println!();
@@ -1263,7 +1360,6 @@ fn format_outcome(outcome: &LocalizationOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
     use faultline_codes::AmbiguityReason;
     use faultline_types::Confidence;
     use proptest::prelude::*;

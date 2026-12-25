@@ -23,11 +23,11 @@ cargo fmt --all --check    # verify
 cargo fmt --all            # fix
 
 # Lint
-cargo clippy --workspace -- -D warnings
+cargo clippy --workspace   # deny-level lints block; warn-level lints are staged
 
 # CI tiers (use these before submitting work)
-cargo xtask ci-fast        # fmt + clippy + test (~5 min)
-cargo xtask ci-full        # ci-fast + golden + schema-check (~10 min)
+cargo xtask ci-fast        # fmt + clippy + policy gates + tests except xtask (~5 min)
+cargo xtask ci-full        # same static gates + full suite via cargo insta + schema + scenario checks (~10 min)
 
 # Golden snapshot tests
 cargo insta review          # interactive review of changed snapshots
@@ -76,15 +76,18 @@ faultline-app (orchestration)
 - **faultline-types**: Value objects, AnalysisReport, FaultlineError, serialization contracts
 - **faultline-localization**: Binary narrowing engine, FirstBad/SuspectWindow/Inconclusive outcomes
 - **faultline-surface**: Ranked suspect surface with scoring, bucketing, owner hints
-- **faultline-ports**: Trait definitions only (HistoryPort, CheckoutPort, ProbePort, RunStorePort)
+- **faultline-ports**: Trait definitions only (HistoryPort, CheckoutPort, ProbePort, RunStorePort, QueueIntegrationPort)
 - **faultline-app**: Orchestration: linearize -> validate boundaries -> binary narrow -> generate report
-- **faultline-rs**: clap-based CLI with subcommands (reproduce, diff-runs, export-markdown, export-sarif, export-junit)
-- **faultline-git**: HistoryPort + CheckoutPort impl, shells out to system `git`, worktree management
+- **faultline-queue**: Merge-queue diagnosis, recovery planning, and verification controller on top of faultline-app
+- **faultline-rs**: clap-based CLI with subcommands (reproduce, diff-runs, export-markdown, inspect-run, bundle, queue diagnose/verify)
+- **faultline-git**: HistoryPort + CheckoutPort + QueueIntegrationPort impl, shells out to system `git`, worktree management
 - **faultline-probe-exec**: ProbePort impl, process execution with timeout
 - **faultline-store**: RunStorePort impl, filesystem under `.faultline/runs/`, atomic writes with lock files
 - **faultline-render**: JSON + HTML + Markdown artifact generation
-- **faultline-sarif / faultline-junit**: SARIF v2.1.0 and JUnit XML export adapters
+- **faultline-sarif / faultline-junit**: SARIF v2.1.0 and JUnit XML export adapters (reached through `faultline-rs bundle` and `cargo xtask export-*`)
+- **faultline-loader**: Report file location and loading shared by the CLI and xtask
 - **faultline-fixtures**: Test builders and proptest generators (`arb.rs`)
+- **faultline-qual**: Operational qualification tests (private, never published)
 - **xtask**: Dev tooling (CI, scaffolding, schema gen, smoke tests)
 
 ## Testing Rules
@@ -103,7 +106,7 @@ faultline-app (orchestration)
 
 ## Error Handling
 
-All crates use `FaultlineError` (in faultline-types) with variants: InvalidInput, InvalidBoundary, Git, Probe, Store, Render, Domain, Io, Serde. Adapters map infrastructure errors to the appropriate variant. CLI exits with code 2 on error.
+All crates use `FaultlineError` (in faultline-types) with variants: InvalidInput, InvalidBoundary, Git, Probe, Store, Render, Domain, Io, Serde, Integration, BudgetExhausted. Adapters map infrastructure errors to the appropriate variant. CLI exit codes: 0 FirstBad, 1 SuspectWindow, 2 execution error, 3 Inconclusive, 4 invalid input (see `docs/book/src/reference/exit-codes.md`).
 
 ## Key Documentation
 

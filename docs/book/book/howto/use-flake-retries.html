@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -181,16 +181,16 @@
 <ul>
 <li>Your predicate is known to be flaky (intermittent pass/fail on the same code)</li>
 <li>A previous run produced <code>SuspectWindow</code> with <code>NonMonotonicEvidence</code></li>
-<li>You see low confidence scores that don’t match your expectations</li>
+<li>The reported result does not match what you see when you run the predicate by hand</li>
 </ul>
 <h2 id="step-1-add-retries"><a class="header" href="#step-1-add-retries">Step 1: Add –retries</a></h2>
-<p>The <code>--retries</code> flag sets how many additional probe attempts faultline makes per commit (on top of the initial probe):</p>
+<p>The <code>--retries</code> flag sets how many additional probe attempts faultline makes per commit (on top of the initial probe), up to 10:</p>
 <pre><code class="language-bash">faultline-rs \
   --repo . --good v1.0 --bad main \
   --cmd "cargo test" \
   --retries 3
 </code></pre>
-<p>This probes each commit up to 4 times (1 initial + 3 retries). The final classification uses majority vote across all attempts.</p>
+<p>This runs the predicate 4 times at each probed commit (1 initial + 3 retries). The final classification is the most frequent result. A tie is resolved in the order fail, pass, skip, indeterminate.</p>
 <h2 id="step-2-set-stability-threshold"><a class="header" href="#step-2-set-stability-threshold">Step 2: Set –stability-threshold</a></h2>
 <p>The <code>--stability-threshold</code> flag (0.0–1.0) controls how much agreement is required to consider a result stable:</p>
 <pre><code class="language-bash">faultline-rs \
@@ -213,7 +213,7 @@
 </code></pre>
 <ul>
 <li><code>is_stable: true</code> — the result met the threshold; the majority-vote class is used</li>
-<li><code>is_stable: false</code> — the result did not meet the threshold; confidence is degraded</li>
+<li><code>is_stable: false</code> — the result did not meet the threshold; the majority-vote class is still used, but confidence is lowered</li>
 </ul>
 <h2 id="choosing-a-threshold"><a class="header" href="#choosing-a-threshold">Choosing a threshold</a></h2>
 <div class="table-wrapper">
@@ -224,15 +224,17 @@
 <tbody>
 <tr><td><code>1.0</code> (default)</td><td>All runs must agree</td><td>Reliable predicates</td></tr>
 <tr><td><code>0.75</code></td><td>75% agreement</td><td>Occasional flakes</td></tr>
-<tr><td><code>0.5</code></td><td>Simple majority</td><td>Highly flaky predicates</td></tr>
+<tr><td><code>0.5</code></td><td>At least half agree</td><td>Highly flaky predicates</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="notes"><a class="header" href="#notes">Notes</a></h2>
 <ul>
 <li>With <code>--retries 0</code> (the default), no <code>FlakeSignal</code> is attached to observations and no retry logic runs.</li>
-<li>Higher retry counts increase accuracy but also increase total probe time proportionally.</li>
-<li>Unstable observations always degrade the overall confidence score — faultline never hides uncertainty.</li>
+<li>Higher retry counts increase accuracy but also increase total probe time proportionally. <code>--max-probes</code> limits commits, not executions, so it does not offset them.</li>
+<li>One unstable observation anywhere in the run lowers <code>FirstBad</code> confidence from 95 to 65 and <code>SuspectWindow</code> confidence from 65 to 25. A window that is already at 25 stays there.</li>
+<li>Changing <code>--retries</code> or <code>--stability-threshold</code> starts a new run; results from earlier settings are not reused.</li>
+<li>Retries do not apply to <code>queue diagnose</code>, which runs each check once per queue state and rejects a manifest that asks for retries.</li>
 </ul>
 
                     </main>

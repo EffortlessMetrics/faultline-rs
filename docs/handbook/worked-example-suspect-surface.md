@@ -21,19 +21,19 @@ Faultline narrows the window and produces `analysis.json`, `index.html`, and (wi
 
 ## Step 2: Open the report and find the suspect surface
 
-Open `regression-report/index.html` in a browser. Scroll to the **Suspect Surface** section. You'll see a ranked table like:
+Open `regression-report/index.html` in a browser. Scroll to the **Suspect Surface** section. It is a ranked list; the entries here are shown as a table:
 
 | Priority | Path | Kind | Status | Exec Surface | Owner |
 |----------|------|------|--------|--------------|-------|
-| 350 | `.github/workflows/ci.yml` | workflows | modified | ✓ | @infra-team |
-| 300 | `build.rs` | build-script | deleted | ✓ | @core-team |
+| 450 | `build.rs` | build-script | deleted | ✓ | @core-team |
+| 300 | `.github/workflows/ci.yml` | workflows | modified | ✓ | @infra-team |
 | 250 | `src/config.rs` | source | renamed | — | @alice |
 | 150 | `src/lib.rs` | source | modified | — | @bob |
 | 125 | `tests/integration.rs` | tests | modified | — | @alice |
 
 The scoring rules are deterministic:
 - Base score: 100
-- Execution surface (workflow, build.rs, shell script): +200
+- Execution surface (workflow, `build.rs`, anything under `scripts/`, `.sh` file): +200
 - Deleted file: +150
 - Renamed file: +100
 - Source file: +50
@@ -43,9 +43,9 @@ The scoring rules are deterministic:
 
 Start with the highest-priority entries:
 
-1. **`.github/workflows/ci.yml` (350)** — A modified workflow file is an execution surface. Check if the CI configuration change affected how tests are run (different environment, missing dependency, changed test command).
+1. **`build.rs` (450)** — A deleted build script is high priority. If `build.rs` generated code or set environment variables that tests depend on, its removal could be the root cause.
 
-2. **`build.rs` (300)** — A deleted build script is high priority. If `build.rs` generated code or set environment variables that tests depend on, its removal could be the root cause.
+2. **`.github/workflows/ci.yml` (300)** — A modified workflow file is an execution surface. Check if the CI configuration change affected how tests are run (different environment, missing dependency, changed test command).
 
 3. **`src/config.rs` (250)** — A renamed source file. Check if the rename broke import paths or if the rename was accompanied by logic changes.
 
@@ -53,7 +53,7 @@ Start with the highest-priority entries:
 
 The `Owner` column tells you who to ask. If you determine that `build.rs` deletion is the likely cause and `@core-team` owns it, you can immediately ping them with the relevant context.
 
-If no CODEOWNERS file exists, faultline falls back to git-blame frequency (most-frequent committer in the last 90 days).
+If no CODEOWNERS file exists, faultline falls back to the author with the most commits to that file in the last 90 days. Ties are broken by name.
 
 ## Step 5: Cross-reference with the observation timeline
 
@@ -77,7 +77,7 @@ faultline-rs \
   --markdown
 ```
 
-The Markdown output includes the ranked suspect surface, observation timeline, and reproduction command — everything a reviewer needs without opening HTML or parsing JSON.
+The Markdown output includes the first 10 suspect entries, the observation timeline, and a reproduction script. Environment values in the script are redacted by default.
 
 ## Key takeaways
 

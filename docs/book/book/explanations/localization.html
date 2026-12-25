@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -186,7 +186,7 @@
 <li><strong>First commit</strong> in the sequence (expected to pass)</li>
 <li><strong>Last commit</strong> in the sequence (expected to fail)</li>
 </ol>
-<p>These boundary probes establish the initial pass/fail pair. If either boundary hasn’t been probed yet, it takes priority over any interior probing.</p>
+<p>These boundary probes establish the initial pass/fail pair. Both are always probed before any interior commit. If the first commit does not pass or the last commit does not fail, the run stops with exit code <code>4</code> and writes no report.</p>
 <h3 id="midpoint-selection"><a class="header" href="#midpoint-selection">Midpoint selection</a></h3>
 <p>Once boundaries are established, the algorithm finds the tightest pass/fail boundary pair — the highest-index passing commit and the lowest-index failing commit above it. It then collects all unobserved commits between these boundaries and selects the <strong>median</strong> as the next probe target.</p>
 <p>This is classic binary search: each probe halves the remaining candidate window. For a sequence of N commits, the algorithm converges in O(log N) probes in the ideal case.</p>
@@ -194,9 +194,31 @@
 <p>The algorithm stops probing when any of these conditions is met:</p>
 <ul>
 <li>The pass/fail boundary is adjacent (no unobserved commits between them) — the regression is pinpointed</li>
-<li>The maximum probe budget (<code>max_probes</code>) is exhausted</li>
+<li>The commit limit (<code>max_probes</code>) is reached. It counts commits with a result, including the two boundaries, not predicate executions; see <a href="../reference/cli-flags.html#search-flags">Search flags</a></li>
 <li>No unobserved candidates remain between the boundaries</li>
 </ul>
+<h2 id="where-each-probe-runs"><a class="header" href="#where-each-probe-runs">Where each probe runs</a></h2>
+<p>Each probe runs in a temporary Git worktree at <code>.faultline/scratch/&lt;id&gt;</code> inside the repository. It is created for one execution and removed afterwards. Your own checkout and branch are not changed.</p>
+<p>The worktree contains only the files tracked in the probed commit:</p>
+<ul>
+<li>Untracked, ignored, and uncommitted files are absent. Give a helper script an absolute path.</li>
+<li>Submodules are not populated. faultline prints a warning when a probed commit has a <code>.gitmodules</code> file. Without preparation, a predicate that needs a submodule can fail from the commit that added it, and that commit is then reported as the first bad one.</li>
+<li>The repository’s <code>post-checkout</code> hook does not run, and sparse-checkout settings do not apply. In a partial clone, Git may fetch missing files.</li>
+</ul>
+<p>To use submodules, let the predicate initialize them and skip the commit if that fails. In a POSIX shell:</p>
+<pre><code class="language-bash">faultline-rs --good GOOD_COMMIT --bad HEAD \
+  --cmd '(git submodule update --init --recursive || exit 125) &amp;&amp; cargo test'
+</code></pre>
+<p>This can use the network for each probe, and it records the submodules in the repository’s shared Git configuration.</p>
+<h3 id="files-in-parent-directories"><a class="header" href="#files-in-parent-directories">Files in parent directories</a></h3>
+<p>Because the worktree is inside your repository, a tool that searches parent directories can find files from your own checkout, including uncommitted ones. This happens when the probed commit lacks a file of its own. Examples are Cargo configuration and workspace discovery, <code>rust-toolchain</code> files, <code>node_modules</code>, and pytest configuration. The result can be a good boundary that fails, or a wrong first-bad commit.</p>
+<p>To prevent this, run faultline from the repository root on a separate clone with no files checked out, in a directory whose parents hold no such files:</p>
+<pre><code class="language-bash">git clone --no-checkout . ../faultline-isolated
+faultline-rs --repo ../faultline-isolated \
+  --good "$(git rev-parse GOOD_COMMIT)" --bad "$(git rev-parse HEAD)" \
+  --cmd "cargo test"
+</code></pre>
+<p>Pass commit SHAs, as above, because the clone does not have all your local branch names. Do not use a clone with a commit checked out: probes would then find that commit’s files. The clone has no CODEOWNERS file in its working tree, so owner hints come from recent authors instead.</p>
 <h2 id="outcome-classification"><a class="header" href="#outcome-classification">Outcome classification</a></h2>
 <p>After probing completes, faultline classifies the result into one of three outcome types. This classification is the core of faultline’s “honest over impressive” design principle — it never claims more precision than the evidence supports.</p>
 <h3 id="firstbad"><a class="header" href="#firstbad">FirstBad</a></h3>
@@ -206,7 +228,21 @@
 <li>The commit at the upper index failed</li>
 <li>No skipped, indeterminate, or unobserved commits exist between them</li>
 </ul>
-<p>This means the upper commit is the exact first-bad commit. Confidence is <strong>high</strong> (score 90).</p>
+<p>The upper commit is reported as the first-bad commit. Confidence is <strong>high</strong> (score 95), or <strong>medium</strong> (score 65) if any observation in the run was unstable across <code>--retries</code>.</p>
+<h4 id="what-a-firstbad-claim-rests-on"><a class="header" href="#what-a-firstbad-claim-rests-on">What a <code>FirstBad</code> claim rests on</a></h4>
+<p>Binary narrowing stops as soon as the tightest observed pass/fail pair is adjacent, so on its own it cannot see a failure that a later commit repairs or an earlier failure masked by a passing revision. <code>FirstBad</code> therefore carries an explicit <code>basis</code> that states what was observed and what remains unexamined:</p>
+<ul>
+<li><code>observed_adjacent { unexamined: N }</code> — the reported last-good/first-bad pair was directly observed; <code>N</code> revisions in the sequence were never probed, so no claim is made outside the observed interval. This is the cheap default.</li>
+<li><code>sampled_no_contradiction { probed: P, unexamined: N }</code> — bounded verification spent <code>P</code> probes without finding a contradiction. <code>N</code> revisions remain unexamined; failing to find a repair does <strong>not</strong> prove its absence. Finding a contradiction instead yields <code>SuspectWindow</code> / <code>Inconclusive</code> with <code>NonMonotonicEvidence</code> and low confidence.</li>
+<li><code>exhaustive</code> — every revision in the supplied sequence was observed and no non-monotonic contradiction was found. This establishes the pass/fail/skip pattern for this predicate over these linear states, not arbitrary interactions between changes.</li>
+</ul>
+<p>Verification modes are explicit and opt-in:</p>
+<ul>
+<li><code>--monotonicity off</code> (default) is the cheap path.</li>
+<li><code>--monotonicity sample</code> (or <code>--verify-monotonicity</code>) spends up to 8 sampling probes in the unobserved tail; <code>sample:N</code> sets that limit explicitly. If a sample contradicts the boundary, sampling stops and narrowing resumes to close the new gap. Those probes do not count against <code>N</code>, only against <code>max_probes</code>; if that budget runs out first, the outcome is <code>Inconclusive</code>.</li>
+<li><code>--monotonicity exhaustive</code> observes every unobserved revision until none remain or <code>max_probes</code> is reached. If the budget cuts the scan short, the basis remains <code>sampled_no_contradiction</code> with the unexamined count; it is never reported as exhaustive.</li>
+</ul>
+<p>Confidence describes the evidence for the reported pair, not the absence of other faults. More expensive investigation should be driven by evidence, requested guarantees, or explicit policy budgets.</p>
 <h3 id="suspectwindow"><a class="header" href="#suspectwindow">SuspectWindow</a></h3>
 <p>The algorithm found a pass/fail boundary, but there is ambiguity within the window. Reasons include:</p>
 <ul>
@@ -214,27 +250,28 @@
 <li><strong>IndeterminateRevision</strong> — a commit between the boundaries timed out or produced an ambiguous result</li>
 <li><strong>NonMonotonicEvidence</strong> — a failing commit appears at a lower index than a passing commit, suggesting the regression is not a clean transition</li>
 </ul>
-<p>When non-monotonic evidence is present, confidence drops to <strong>low</strong> (score 30). Otherwise, suspect windows get <strong>medium</strong> confidence (score 60).</p>
+<p>The reasons can also include <strong>MaxProbesExhausted</strong> when the commit limit was reached.</p>
+<p>When non-monotonic evidence is present, or any observation was unstable, confidence is <strong>low</strong> (score 25). Otherwise, suspect windows get <strong>medium</strong> confidence (score 65).</p>
 <h3 id="inconclusive"><a class="header" href="#inconclusive">Inconclusive</a></h3>
-<p>The algorithm could not establish a meaningful boundary. Reasons include:</p>
+<p>The search stopped before the boundary was closed. Reasons include:</p>
 <ul>
-<li><strong>MissingPassBoundary</strong> — no commit was observed to pass</li>
-<li><strong>MissingFailBoundary</strong> — no commit was observed to fail</li>
-<li><strong>NeedsMoreProbes</strong> — unobserved commits remain between the boundaries but the probe budget is exhausted</li>
-<li><strong>MaxProbesExhausted</strong> — the maximum number of probes was reached before convergence</li>
+<li><strong>NeedsMoreProbes</strong> — unobserved commits remain between the boundaries but the commit limit was reached</li>
+<li><strong>MaxProbesExhausted</strong> — <code>max_probes</code> was reached before convergence</li>
+<li><strong>NonMonotonicEvidence</strong> — a failing commit was also observed before a passing one</li>
 </ul>
-<p>An Inconclusive result means the operator should either increase the probe budget, improve the predicate’s reliability, or manually investigate the commit range.</p>
+<p><code>MissingPassBoundary</code> and <code>MissingFailBoundary</code> can appear when the localization library is used directly. The command stops earlier, during boundary probing, in those cases.</p>
+<p>An Inconclusive result means the operator should either increase <code>--max-probes</code>, improve the predicate’s reliability, or manually investigate the commit range.</p>
 <h2 id="confidence-scoring"><a class="header" href="#confidence-scoring">Confidence scoring</a></h2>
-<p>Every outcome carries a <code>Confidence</code> value with a numeric <code>score</code> (0–100) and a human-readable <code>label</code>:</p>
+<p><code>FirstBad</code> and <code>SuspectWindow</code> carry a <code>Confidence</code> value with a numeric <code>score</code> (0–100) and a human-readable <code>label</code>. <code>Inconclusive</code> has none:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Level</th><th>Score</th><th>Label</th><th>When</th></tr>
 </thead>
 <tbody>
-<tr><td>High</td><td>90</td><td><code>high</code></td><td>Adjacent pass/fail pair, no ambiguity</td></tr>
-<tr><td>Medium</td><td>60</td><td><code>medium</code></td><td>Suspect window with skipped or indeterminate commits, but monotonic evidence</td></tr>
-<tr><td>Low</td><td>30</td><td><code>low</code></td><td>Non-monotonic evidence detected</td></tr>
+<tr><td>High</td><td>95</td><td><code>high</code></td><td><code>FirstBad</code> with stable observations</td></tr>
+<tr><td>Medium</td><td>65</td><td><code>medium</code></td><td><code>FirstBad</code> with an unstable observation, or a suspect window with skipped or indeterminate commits, monotonic evidence, and stable observations</td></tr>
+<tr><td>Low</td><td>25</td><td><code>low</code></td><td>Suspect window with non-monotonic evidence or an unstable observation</td></tr>
 </tbody>
 </table>
 </div>
@@ -252,18 +289,18 @@
 <tr><td><code>NonMonotonicEvidence</code></td><td>A fail was observed before a pass in sequence order</td></tr>
 <tr><td><code>SkippedRevision</code></td><td>A commit returned exit 125 (untestable)</td></tr>
 <tr><td><code>IndeterminateRevision</code></td><td>A commit timed out or was operationally ambiguous</td></tr>
-<tr><td><code>UntestableWindow</code></td><td>The entire window is untestable</td></tr>
-<tr><td><code>BoundaryValidationFailed</code></td><td>The good/bad boundaries did not validate as expected</td></tr>
+<tr><td><code>UntestableWindow</code></td><td>The entire window is untestable. Defined in the schema but not produced by version 0.1.0</td></tr>
+<tr><td><code>BoundaryValidationFailed</code></td><td>The good/bad boundaries did not validate as expected. Defined in the schema but not produced by version 0.1.0; the run stops with exit code <code>4</code> instead</td></tr>
 <tr><td><code>NeedsMoreProbes</code></td><td>Unobserved commits remain in the window</td></tr>
-<tr><td><code>MaxProbesExhausted</code></td><td>The probe budget was fully consumed</td></tr>
+<tr><td><code>MaxProbesExhausted</code></td><td>The <code>--max-probes</code> limit was reached</td></tr>
 </tbody>
 </table>
 </div>
-<p>Multiple reasons can apply simultaneously. For example, a result might be <code>Inconclusive</code> with both <code>NeedsMoreProbes</code> and <code>MaxProbesExhausted</code> if the budget ran out before the window could be fully explored.</p>
+<p>Multiple reasons can apply simultaneously. For example, a result might be <code>Inconclusive</code> with both <code>NeedsMoreProbes</code> and <code>MaxProbesExhausted</code> if the limit was reached before the window could be fully explored.</p>
 <h2 id="putting-it-together"><a class="header" href="#putting-it-together">Putting it together</a></h2>
 <p>A typical localization session proceeds as:</p>
 <ol>
-<li>Build the revision sequence from <code>git rev-list</code> between good and bad</li>
+<li>Build the revision sequence from <code>git rev-list</code> between good and bad. The commits must form a single line; if the range contains merged branches, the run stops with exit code <code>4</code> and suggests <code>--first-parent</code>, which follows only the first parent of each merge</li>
 <li>Probe the first commit → expect Pass</li>
 <li>Probe the last commit → expect Fail</li>
 <li>Binary-narrow: pick the median unobserved commit between the tightest pass/fail pair</li>

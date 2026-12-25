@@ -13,7 +13,7 @@ See [AGENTS.md](AGENTS.md) for the repo overview and [TESTING.md](TESTING.md) fo
 | `faultline-codes` | Shared diagnostic vocabulary (enums) | Changes affect the entire codebase. Requires careful review of downstream impact. |
 | `faultline-types` | Pure value objects, report model, serialization contracts | Schema-affecting changes require `schema_version` bump and JSON Schema regeneration. |
 | `faultline-localization` | Regression-window search engine (binary narrowing) | Core algorithm. Property test failures here are critical — see Human Review Gate below. |
-| `faultline-surface` | Coarse path-based change bucketing | Changes to bucketing logic affect report output. |
+| `faultline-surface` | Path-based change bucketing and suspect ranking | Changes to bucketing or scoring affect report output. |
 
 ### Port and Application Crates
 
@@ -21,6 +21,7 @@ See [AGENTS.md](AGENTS.md) for the repo overview and [TESTING.md](TESTING.md) fo
 |-------|---------------|--------------|
 | `faultline-ports` | Outbound hexagonal port traits | Trait signature changes are breaking API changes. Requires semver review. |
 | `faultline-app` | Use-case orchestration, policy enforcement | Mutation testing coverage required. Changes to the localization loop need extra scrutiny. |
+| `faultline-queue` | Merge-queue diagnosis, recovery planning, and verification | The request, report, and verification schemas are versioned contracts. It proposes plans only; it must not gain authority to change a queue. |
 
 ### Adapter Crates
 
@@ -29,9 +30,10 @@ See [AGENTS.md](AGENTS.md) for the repo overview and [TESTING.md](TESTING.md) fo
 | `faultline-git` | Git CLI adapter (history + checkout) | Security-sensitive: spawns external processes. Review command construction carefully. |
 | `faultline-probe-exec` | Process execution adapter | Security-sensitive: runs operator-provided commands. Review timeout and exit code handling. |
 | `faultline-store` | Filesystem-backed run persistence | Review atomic write and lock file handling. |
-| `faultline-render` | JSON + HTML artifact writers | Golden tests must be updated for any output change. |
-| `faultline-sarif` | SARIF v2.1.0 export | Output must conform to SARIF spec. Golden tests guard structure. |
-| `faultline-junit` | JUnit XML export | Output must be well-formed XML. Golden tests guard structure. |
+| `faultline-render` | JSON + HTML + Markdown artifact writers | Golden tests must be updated for any output change. |
+| `faultline-sarif` | SARIF v2.1.0 export | Output must conform to the SARIF spec. Property and unit tests guard structure; there are no snapshots. |
+| `faultline-junit` | JUnit XML export | Output must be well-formed XML. Property and unit tests guard structure; there are no snapshots. |
+| `faultline-loader` | Report location and loading for the CLI and `xtask` | Review file precedence (`report.json` before `analysis.json`) and path handling. |
 
 ### Entry, Testing, and Tooling Crates
 
@@ -39,13 +41,14 @@ See [AGENTS.md](AGENTS.md) for the repo overview and [TESTING.md](TESTING.md) fo
 |-------|---------------|--------------|
 | `faultline-rs` | Operator-facing CLI | Flag changes are public API. Golden test for `--help` must be updated. |
 | `faultline-fixtures` | Fixture builders for tests | Changes may affect many test files across the workspace. |
+| `faultline-qual` | Operational qualification suite | Private. Update [docs/sdlc/operational-qualification.md](docs/sdlc/operational-qualification.md) when evidence changes. |
 | `xtask` | Repo operations binary | Changes to CI commands affect the entire development workflow. |
 
 ## Review Expectations
 
 ### All Changes
 
-- Every PR must pass `cargo xtask ci-fast` (formatting, linting, tests).
+- Every PR must pass `cargo xtask ci-fast` (formatting, linting, policy gates, tests) and `cargo xtask ci-full` (full suite with snapshots, schemas, scenario atlas).
 - New tests must have a corresponding entry in [docs/scenarios/scenario_index.md](docs/scenarios/scenario_index.md).
 - New domain logic must include property tests (minimum 100 cases per property).
 
@@ -64,7 +67,7 @@ See [AGENTS.md](AGENTS.md) for the repo overview and [TESTING.md](TESTING.md) fo
 
 ### Public API Changes
 
-- Must pass `cargo semver-checks` or include an explicit version bump.
+- Must pass `cargo semver-checks` or include an explicit version bump. Pull-request CI runs it as `cargo xtask release-compat`.
 - Public API surface: `faultline-types`, `faultline-codes`, `faultline-ports`, CLI flags.
 
 ## Human Review Gate for Property-Test Failures

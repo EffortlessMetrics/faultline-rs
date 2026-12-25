@@ -14,7 +14,9 @@ use faultline_queue::{
     QueueDiagnosisPolicy, QueueDiagnosisRequest, QueueDiagnosisStatus, RecoveryOutcome,
     RecoveryPlanDecision, ReproductionAssessment, SuppliedObservation,
 };
-use faultline_types::{CommitId, IntegrationStrategy, ProbeSpec, SearchPolicy, ShellKind};
+use faultline_types::{
+    CommitId, FaultlineError, IntegrationStrategy, ProbeSpec, SearchPolicy, ShellKind,
+};
 use std::process::Command;
 
 fn platform_shell() -> ShellKind {
@@ -194,6 +196,23 @@ fn fidelity_mismatch_and_missing_expected_commit_refuse_attribution() {
 }
 
 #[test]
+fn unfetched_entry_head_is_a_git_error_not_an_unapplicable_change() {
+    let fixture = queue_with_bad(1, 3);
+    let mut request = base_request(&fixture, vec![check(platform_shell(), None)], None);
+    if let Some(entry) = request.entries.first_mut() {
+        entry.head = CommitId("0123456789012345678901234567890123456789".into());
+    }
+    let git = adapter(&fixture);
+    let probe = CountingProbe::new(ExecProbeAdapter);
+    let result = QueueController::new(&git, &git, &probe, &git).recover(&request);
+    assert!(
+        matches!(&result, Err(FaultlineError::Git(message)) if message.contains("0123456789")),
+        "a missing commit must not be blamed on the change: {result:?}"
+    );
+    assert_eq!(probe.executions(), 0);
+}
+
+#[test]
 fn not_reproduced_is_distinct_from_transient_or_recovered() {
     let fixture = {
         let mut builder = MergeQueueFixtureBuilder::new();
@@ -254,8 +273,13 @@ fn mismatched_failure_signature_is_mechanism_unverified() {
     assert!(executions > 0);
     assert_eq!(report.diagnosis.status, QueueDiagnosisStatus::Inconclusive);
     assert!(matches!(
-        report.diagnosis.reproduction,
-        ReproductionAssessment::MechanismUnverified { .. }
+        &report.diagnosis.reproduction,
+        ReproductionAssessment::MechanismUnverified { failing_checks, .. }
+            if failing_checks == &["ci".to_string()]
+    ));
+    assert!(matches!(
+        report.outcome,
+        RecoveryOutcome::DiagnosisInconclusive { .. }
     ));
     assert_eq!(report.plan.decision, RecoveryPlanDecision::Refused);
     assert!(report.diagnosis.findings.iter().all(|finding| {

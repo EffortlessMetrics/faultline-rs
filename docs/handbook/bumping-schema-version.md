@@ -17,17 +17,17 @@ If the change is purely internal (no serialization impact), no bump is needed.
 
 ## Step-by-Step
 
-### 1. Update `default_schema_version()` in `faultline-types`
+### 1. Update `ANALYSIS_REPORT_SCHEMA_VERSION` in `faultline-types`
 
 Edit `crates/faultline-types/src/lib.rs`:
 
 ```rust
-fn default_schema_version() -> String {
-    "0.3.0".to_string()  // was "0.2.0"
-}
+pub const ANALYSIS_REPORT_SCHEMA_VERSION: &str = "0.5.0"; // was "0.4.0"
 ```
 
-Use semver: minor bump for additive changes, major bump for breaking changes.
+`default_schema_version()` returns this constant, so there is no second place to edit.
+
+While the schema version is `0.x`, use a minor bump for every contract change. From `1.0.0`, use a minor bump for additive changes and a major bump for breaking changes. The schema version is independent of the package version.
 
 ### 2. Regenerate the JSON Schema
 
@@ -35,7 +35,7 @@ Use semver: minor bump for additive changes, major bump for breaking changes.
 cargo xtask generate-schema
 ```
 
-This updates `schemas/analysis-report.schema.json` from the Rust types via `schemars`. CI will fail with `"schema drift detected"` if you skip this.
+This updates `schemas/analysis-report.schema.json` (and the queue schemas) from the Rust types via `schemars`. CI will fail with `"schema drift detected"` if you skip this.
 
 ### 3. Update Golden Snapshots
 
@@ -58,7 +58,7 @@ Commit the updated `.snap` files alongside your code change.
 
 Check if the schema change affects serialized output consumed by export adapters:
 
-- `faultline-sarif` — uses `report.schema_version` as the SARIF tool version
+- `faultline-sarif` — maps the outcome, changed paths, and suspect surface to SARIF results. Its tool version is the package version, so a schema bump alone does not change SARIF output
 - `faultline-junit` — may reference report fields in `system-out` or properties
 
 Run their tests:
@@ -70,14 +70,31 @@ cargo test -p faultline-junit
 
 ### 5. Ensure Backward Compatibility
 
-New fields on `AnalysisReport` should use `#[serde(default)]` so that older JSON files (with the previous `schema_version`) still deserialize correctly:
+`AnalysisReport` is not deserialized directly. It is marked `#[serde(from = "RecordedReport")]`, so JSON is read into the private `RecordedReport` struct in the same file and then converted. Add a new field in three places in `crates/faultline-types/src/lib.rs`:
 
-```rust
-#[serde(default)]
-pub new_field: Vec<NewType>,
-```
+1. `AnalysisReport`, with `#[serde(default)]` so that the generated JSON Schema marks the field as optional:
 
-The `schema_evolution_forward_compat` BDD scenario in `faultline-types` tests this — it deserializes an old-version report into the current struct.
+   ```rust
+   #[serde(default)]
+   pub new_field: Vec<NewType>,
+   ```
+
+2. `RecordedReport`, also with `#[serde(default)]`. This attribute is the one that lets older JSON files (with the previous `schema_version`) load without the field:
+
+   ```rust
+   #[serde(default)]
+   new_field: Vec<NewType>,
+   ```
+
+3. `impl From<RecordedReport> for AnalysisReport`, which copies each field by name:
+
+   ```rust
+   new_field: recorded.new_field,
+   ```
+
+`LocalizationOutcome` is read the same way through the private `RecordedOutcome` enum, so a new or changed outcome variant must be updated there and in the same `From` implementation.
+
+The `schema_evolution_old_version_deserializes_with_defaults` test in `faultline-types` checks backward compatibility: it loads an old-version report into the current struct.
 
 ### 6. Update Documentation
 
@@ -91,15 +108,15 @@ If the schema change is significant, update:
 cargo xtask ci-full
 ```
 
-This runs formatting, linting, tests, golden checks, and schema drift detection.
+This runs formatting, linting, policy gates, tests with snapshot detection, schema drift detection, and the scenario atlas check.
 
 ## Checklist
 
-- [ ] `default_schema_version()` updated in `faultline-types`
+- [ ] `ANALYSIS_REPORT_SCHEMA_VERSION` updated in `faultline-types`
 - [ ] `cargo xtask generate-schema` run
 - [ ] Golden snapshots reviewed and accepted (`cargo insta review`)
 - [ ] Export adapters tested (`faultline-sarif`, `faultline-junit`)
-- [ ] New fields use `#[serde(default)]` for backward compatibility
+- [ ] New fields added to `AnalysisReport`, `RecordedReport` (both with `#[serde(default)]`), and `From<RecordedReport>`
 - [ ] `cargo xtask ci-full` passes
 
 ## Cross-References

@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -181,7 +181,7 @@
 <li>A completed faultline run with output artifacts</li>
 </ul>
 <h2 id="step-1-open-the-suspect-surface"><a class="header" href="#step-1-open-the-suspect-surface">Step 1: Open the suspect surface</a></h2>
-<p>In the HTML report (<code>index.html</code>), scroll to the <strong>Suspect Surface</strong> section. In the JSON report (<code>analysis.json</code>), look for the <code>suspect_surface</code> array.</p>
+<p>In the HTML report (<code>index.html</code>), scroll to the <strong>Suspect surface</strong> section. In the JSON report (<code>analysis.json</code>), look for the <code>suspect_surface</code> array.</p>
 <p>Each entry contains:</p>
 <div class="table-wrapper">
 <table>
@@ -191,10 +191,10 @@
 <tbody>
 <tr><td><code>path</code></td><td>The changed file path</td></tr>
 <tr><td><code>priority_score</code></td><td>Investigation priority (higher = investigate first)</td></tr>
-<tr><td><code>surface_kind</code></td><td>Classification: source, tests, scripts, workflows, build-script, docs, lockfile, other</td></tr>
-<tr><td><code>change_status</code></td><td>How the file changed: added, modified, deleted, renamed</td></tr>
-<tr><td><code>is_execution_surface</code></td><td>Whether the file is a workflow, build script, or shell script</td></tr>
-<tr><td><code>owner_hint</code></td><td>Suggested code owner (from CODEOWNERS or git-blame), or null</td></tr>
+<tr><td><code>surface_kind</code></td><td>Classification by path: <code>source</code>, <code>tests</code>, <code>benchmarks</code>, <code>scripts</code>, <code>workflows</code>, <code>build-script</code>, <code>docs</code>, <code>migrations</code>, <code>lockfile</code>, <code>other</code></td></tr>
+<tr><td><code>change_status</code></td><td>How the file changed: <code>Added</code>, <code>Modified</code>, <code>Deleted</code>, <code>Renamed</code>, <code>TypeChanged</code>, <code>Unknown</code></td></tr>
+<tr><td><code>is_execution_surface</code></td><td>Whether the file is a GitHub workflow, a <code>build.rs</code>, a <code>.sh</code> file, or anything under the top-level <code>scripts/</code> directory</td></tr>
+<tr><td><code>owner_hint</code></td><td>Suggested contact: the CODEOWNERS owner or, without a CODEOWNERS file, the most frequent recent author. Can be null</td></tr>
 </tbody>
 </table>
 </div>
@@ -205,10 +205,10 @@
 <li>Execution surface: +200</li>
 <li>Deleted file: +150</li>
 <li>Renamed file: +100</li>
-<li>Source file: +50</li>
-<li>Test file: +25</li>
+<li>Source file (under a <code>src/</code> directory): +50</li>
+<li>Test file (under a <code>tests/</code> directory): +25</li>
 </ul>
-<p>A deleted workflow file scores 100 + 200 + 150 = 450. An ordinary modified source file scores 100 + 50 = 150.</p>
+<p>A deleted workflow file scores 100 + 200 + 150 = 450. An ordinary modified source file scores 100 + 50 = 150. See <a href="../explanations/suspect-surface.html">How Suspect Surface Ranking Works</a> for the exact path rules.</p>
 <h2 id="step-3-triage-from-the-top"><a class="header" href="#step-3-triage-from-the-top">Step 3: Triage from the top</a></h2>
 <p>Work through the list from highest to lowest score:</p>
 <ol>
@@ -220,10 +220,13 @@
 <h2 id="step-4-use-owner-hints"><a class="header" href="#step-4-use-owner-hints">Step 4: Use owner hints</a></h2>
 <p>The <code>owner_hint</code> field tells you who to contact. If a high-priority file is owned by another team, share the report with them directly.</p>
 <h2 id="step-5-cross-reference-with-the-outcome"><a class="header" href="#step-5-cross-reference-with-the-outcome">Step 5: Cross-reference with the outcome</a></h2>
-<p>The suspect surface shows all changed files between the boundary commits. Cross-reference with the specific first-bad commit (or suspect window) to narrow further:</p>
-<pre><code class="language-bash">git show --stat &lt;first-bad-commit&gt;
+<p>The suspect surface shows all changed files between the boundary commits. For a <code>FirstBad</code> outcome, that is the change made by the first bad commit:</p>
+<pre><code class="language-bash">git diff &lt;last-good-commit&gt; &lt;first-bad-commit&gt;
 </code></pre>
-<p>Files that appear in both the suspect surface and the first-bad commit’s diff are your strongest leads.</p>
+<p>For a <code>SuspectWindow</code>, the files can come from several commits. List the commits in the window that touched a high-priority file:</p>
+<pre><code class="language-bash">git log --stat &lt;lower-bound&gt;..&lt;upper-bound&gt; -- &lt;path&gt;
+</code></pre>
+<p>An <code>Inconclusive</code> outcome has no boundary pair, so its suspect surface is empty.</p>
 
                     </main>
 

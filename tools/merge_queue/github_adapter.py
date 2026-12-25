@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.request
 
 SCHEMA_VERSION = "0.1.0"
@@ -44,7 +44,16 @@ SENSITIVE_ENV_EXACT = {
     "CARGO_REGISTRY_TOKEN",
     "CARGO_REGISTRIES_CRATES_IO_TOKEN",
 }
-SENSITIVE_ENV_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PRIVATE_KEY")
+SENSITIVE_ENV_MARKERS = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "PRIVATE_KEY",
+    "API_KEY",
+    "ACCESS_KEY",
+)
 
 
 class AdapterError(Exception):
@@ -199,7 +208,9 @@ class GitHubReadOnlyClient:
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 return json.load(response)
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            # URLError and TimeoutError are OSErrors; JSON and text decoding
+            # failures are ValueErrors.
             raise AdapterError(f"read-only GitHub request failed for {path}: {error}") from error
 
     def pull_request(self, repository: str, number: int) -> dict:
@@ -213,15 +224,19 @@ class GitHubReadOnlyClient:
     def check_runs(self, repository: str, sha: str) -> list[dict]:
         owner_repo = repository.removeprefix("github.com/")
         results: list[dict] = []
-        for page in range(1, 6):
+        # filter=all: the default "latest" hides an earlier failure that was
+        # re-run in the same check suite.
+        for page in range(1, 11):
             payload = self._get(
-                f"/repos/{owner_repo}/commits/{sha}/check-runs?per_page=100&page={page}"
+                f"/repos/{owner_repo}/commits/{sha}/check-runs?filter=all&per_page=100&page={page}"
             )
             runs = payload.get("check_runs", [])
             results.extend(runs)
             if len(runs) < 100:
-                break
-        return results
+                return results
+        raise AdapterError(
+            f"too many check runs for {sha}; a truncated listing could hide contradictory evidence"
+        )
 
     def check_run_annotations(self, repository: str, check_run_id: int) -> list[dict]:
         owner_repo = repository.removeprefix("github.com/")
@@ -256,6 +271,7 @@ def _pr_numbers_from_incident(incident: dict, override: list[int] | None) -> lis
         incident.get("head_branch")
         or incident.get("ref_name")
         or incident.get("merge_group", {}).get("head_branch")
+        or incident.get("merge_group", {}).get("head_ref")
         or os.environ.get("GITHUB_REF_NAME")
         or os.environ.get("GITHUB_REF", "")
     )
@@ -291,8 +307,11 @@ def collect_observations(
 
     A failing observation without a verifiable expected failure signature is
     still emitted only when the check has no expected signature; Faultline
-    records it as failure-mechanism unverified otherwise. Nothing here mutates
-    GitHub state.
+    records it as failure-mechanism unverified otherwise. Only `success` and
+    `failure` conclusions are evidence: a timed-out or cancelled run says
+    nothing about the code, so its state is left for Faultline to probe. The
+    same applies when completed runs of one check disagree at one commit.
+    Nothing here mutates GitHub state.
     """
     repository = manifest["repository_identity"]
     checks = {check["id"]: check for check in manifest["checks"]}
@@ -306,6 +325,7 @@ def collect_observations(
         targets.append((manifest["expected_failed_commit"], head_tree))
     observations: list[dict] = []
     for commit_sha, tree_sha in targets:
+        collected: dict[str, list[dict]] = {}
         for check_run in client.check_runs(repository, commit_sha):
             name = check_run.get("name")
             if name not in checks or check_run.get("status") != "completed":
@@ -313,7 +333,7 @@ def collect_observations(
             conclusion = check_run.get("conclusion")
             if conclusion == "success":
                 observation_class = "Pass"
-            elif conclusion in ("failure", "timed_out"):
+            elif conclusion == "failure":
                 observation_class = "Fail"
             else:
                 continue
@@ -334,7 +354,7 @@ def collect_observations(
                     pass
                 if any(expected in text for text in texts):
                     failure_signature = expected
-            observations.append(
+            collected.setdefault(name, []).append(
                 {
                     "check_fingerprint": check_fingerprint(check),
                     "check_id": name,
@@ -348,6 +368,9 @@ def collect_observations(
                     "tree": tree_sha,
                 }
             )
+        for group in collected.values():
+            if len({observation["class"] for observation in group}) == 1:
+                observations.extend(group)
     return observations
 
 
@@ -369,6 +392,20 @@ def build_manifest(
 
     # Accept either a full manifest or a GitHub incident/event payload.
     if incident.get("schema_version") == SCHEMA_VERSION and "base" in incident and "entries" in incident:
+        unsupported = [
+            option
+            for option, requested in (
+                ("--collect-observations", collect_ci_observations),
+                ("--repository", repository_override),
+                ("--queue-prs", queue_prs),
+            )
+            if requested
+        ]
+        if unsupported:
+            raise AdapterError(
+                f"{', '.join(unsupported)} cannot be applied to a complete queue manifest; "
+                "edit the manifest or supply an incident/event payload"
+            )
         manifest = json.loads(json.dumps(incident))
         manifest["repo_root"] = str(repository_root)
         if environment_fingerprint:
@@ -382,6 +419,12 @@ def build_manifest(
         validate_manifest(manifest)
         return manifest
 
+    if collect_ci_observations and not environment_fingerprint:
+        raise AdapterError(
+            "--collect-observations requires an explicit --environment-fingerprint: it asserts that "
+            "the CI check runs and the local probes share that environment"
+        )
+
     merge_group = incident.get("merge_group", incident)
     base = validate_commit(
         merge_group.get("base_sha") or incident.get("base_sha") or incident.get("base"),
@@ -391,9 +434,13 @@ def build_manifest(
         merge_group.get("head_sha") or incident.get("head_sha") or incident.get("expected_failed_commit"),
         "head_sha",
     )
+    incident_repository = incident.get("repository")
+    if isinstance(incident_repository, dict):
+        # Webhook payloads carry a repository object.
+        incident_repository = incident_repository.get("full_name")
     repository = normalize_repository_identity(
         repository_override
-        or incident.get("repository")
+        or incident_repository
         or incident.get("repository_identity")
         or os.environ.get("GITHUB_REPOSITORY", "")
     )
@@ -489,16 +536,22 @@ def validate_manifest(manifest: dict) -> None:
         raise AdapterError("manifest environment_fingerprint is required for evidence identity")
 
 
-def sanitize_environment(environment: dict[str, str] | None = None) -> dict[str, str]:
+def sanitize_environment(
+    environment: dict[str, str] | None = None, *, token_env: str | None = None
+) -> dict[str, str]:
+    """Drop credential-like variables, including the configured token variable."""
     source = dict(os.environ if environment is None else environment)
     sanitized = {}
     for key, value in source.items():
         upper = key.upper()
-        if upper in SENSITIVE_ENV_EXACT:
+        if upper in SENSITIVE_ENV_EXACT or (token_env and upper == token_env.upper()):
             continue
         if upper.startswith(("GITHUB_", "ACTIONS_", "INPUT_")):
             continue
         if any(marker in upper for marker in SENSITIVE_ENV_MARKERS):
+            continue
+        # Exact/suffix match only: a "PAT" substring would also drop PATH.
+        if upper == "PAT" or upper.endswith("_PAT"):
             continue
         sanitized[key] = value
     return sanitized
@@ -652,6 +705,7 @@ def run_shadow(
     current_generation: str | None = None,
     force: bool = False,
     lock_ttl_seconds: float = 900,
+    token_env: str | None = None,
 ) -> tuple[int, dict]:
     manifest_sha = sha256_hex(canonical_json(manifest).encode("utf-8"))
     artifact = _artifact_base(manifest, manifest_sha)
@@ -728,11 +782,21 @@ def run_shadow(
             "--output",
             str(report_path),
         ]
-        status, exit_code, stdout, stderr, duration_ms = run_command_bounded(
-            command,
-            timeout_seconds=timeout_seconds,
-            environment=sanitize_environment(),
-        )
+        try:
+            status, exit_code, stdout, stderr, duration_ms = run_command_bounded(
+                command,
+                timeout_seconds=timeout_seconds,
+                environment=sanitize_environment(token_env=token_env),
+            )
+        except OSError as error:
+            artifact.update(
+                status="launch_error",
+                reason=f"cannot run faultline command {faultline_command!r}: {error}",
+                deduplicated=False,
+                exit_code=2,
+            )
+            write_json_atomic(output_path, artifact)
+            return 2, artifact
         report = None
         if report_path.is_file():
             try:
@@ -773,15 +837,36 @@ def run_shadow(
 
 
 def _add_manifest_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--incident", required=True, type=Path, help="Incident/event or manifest JSON")
+    parser.add_argument(
+        "--incident",
+        required=True,
+        type=Path,
+        help=(
+            "Incident/event or manifest JSON. A merge_group event names only one PR; "
+            "for a group with several PRs also pass --queue-prs"
+        ),
+    )
     parser.add_argument("--checks", type=Path, help="Named check specifications JSON")
     parser.add_argument("--repo-root", type=Path, default=Path("."))
     parser.add_argument("--repository", help="Repository identity (owner/repo or github.com/owner/repo)")
-    parser.add_argument("--environment-fingerprint")
+    parser.add_argument(
+        "--environment-fingerprint",
+        help=(
+            "Identity of the environment where the local probes run. Supplied observations "
+            "carry the fingerprint of the CI environment that produced them"
+        ),
+    )
     parser.add_argument("--strategy", default=None, choices=["auto", "squash", "merge", "rebase"])
     parser.add_argument("--queue-prs", help="Comma-separated PR numbers for ordered entries")
     parser.add_argument("--supplied-observations", type=Path, help="Supplied observations JSON array")
-    parser.add_argument("--collect-observations", action="store_true", help="Collect completed read-only check-run evidence")
+    parser.add_argument(
+        "--collect-observations",
+        action="store_true",
+        help=(
+            "Collect completed read-only check-run evidence. Requires --environment-fingerprint, "
+            "which asserts that the CI runs and the local probes share that environment"
+        ),
+    )
     parser.add_argument("--github-token-env", default="GITHUB_TOKEN")
     parser.add_argument("--api-url", default=DEFAULT_API_URL)
 
@@ -843,6 +928,7 @@ def main(argv: list[str] | None = None) -> int:
             current_generation=args.current_generation,
             force=args.force,
             lock_ttl_seconds=args.lock_ttl_seconds,
+            token_env=args.github_token_env,
         )
         print(
             json.dumps(

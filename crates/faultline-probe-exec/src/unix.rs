@@ -9,6 +9,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// How long shutdown keeps draining output once the leader has been reaped.
+/// An unreaped leader gets the longer `POST_KILL_WAIT` instead.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(1);
 /// How long output is drained after the group leader exits while a
 /// surviving grandchild still holds the pipes. The leader's verdict is
@@ -285,6 +287,13 @@ fn kill_group(child: &Child) -> io::Result<()> {
     Err(err)
 }
 
+/// Signal the owned group, reap its leader within `limit`, and drain output.
+///
+/// A process that left the group (`setsid`) can hold the pipes open after
+/// every owned process is dead. That only makes the output incomplete, which
+/// the caller sees from the missing EOF, so it is not a shutdown failure. A
+/// failed signal, a failed read, or an unreaped leader still is: owned
+/// processes might be running.
 fn shutdown(
     child: &mut Child,
     mut pipes: Option<&mut dyn DrainOutput>,
@@ -331,8 +340,16 @@ fn shutdown(
                 None => Ok(status),
             };
         }
-        let remaining = limit.saturating_sub(started.elapsed());
+        let bound = if status.is_some() {
+            limit.min(SHUTDOWN_LIMIT)
+        } else {
+            limit
+        };
+        let remaining = bound.saturating_sub(started.elapsed());
         if remaining.is_zero() {
+            if let (Some(status), None) = (status, &failure) {
+                return Ok(status);
+            }
             let output = match pipes.as_ref() {
                 Some(pipes) if pipes.finished() => "drained",
                 Some(_) => "incomplete",
@@ -471,7 +488,7 @@ fn cleanup(
     reason: &str,
     reaper: Sender<Child>,
 ) -> Result<ExitStatus> {
-    finish_shutdown(child, pipes, kill_group, SHUTDOWN_LIMIT, reaper).map_err(|err| {
+    finish_shutdown(child, pipes, kill_group, super::POST_KILL_WAIT, reaper).map_err(|err| {
         FaultlineError::Probe(format!("incomplete probe cleanup after {reason}: {err}"))
     })
 }
@@ -559,6 +576,52 @@ mod tests {
         assert_eq!(
             settled, later,
             "descendant kept writing after the probe returned: pipe EOF was mistaken for group exit"
+        );
+        Ok(())
+    }
+
+    /// A timeout stays an indeterminate observation when a process outside the
+    /// owned group still holds the output pipes, instead of aborting the run.
+    #[test]
+    fn timeout_with_escaped_pipe_holder_is_indeterminate()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use faultline_codes::{ObservationClass, ProbeKind};
+        use faultline_types::{CheckedOutRevision, CommitId, ProbeSpec, ShellKind};
+
+        let dir = tempfile::tempdir()?;
+        let checkout = CheckedOutRevision {
+            commit: CommitId("escaped-fixture".into()),
+            path: dir.path().to_owned(),
+        };
+        // The escapee cannot be signalled through the group; it exits by itself.
+        let probe = ProbeSpec::Shell {
+            kind: ProbeKind::Custom,
+            shell: ShellKind::PosixSh,
+            script: "setsid sh -c ': > escaped; exec sleep 8' & \
+                     while [ ! -e escaped ]; do sleep 0.01; done; \
+                     printf marker; sleep 30"
+                .into(),
+            env: vec![],
+            timeout_seconds: 2,
+        };
+        let started = Instant::now();
+        let observation = crate::ExecProbeAdapter.run_cancellable(
+            &checkout,
+            &probe,
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
+        let elapsed = started.elapsed();
+        assert!(dir.path().join("escaped").exists(), "fixture must escape");
+        assert!(observation.timed_out);
+        assert_eq!(observation.class, ObservationClass::Indeterminate);
+        assert_eq!(observation.signal_number, Some(libc::SIGKILL));
+        assert_eq!(
+            observation.stdout, "marker[truncated]",
+            "output without EOF must be kept and marked incomplete"
+        );
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "probe must not wait for the escaped process, took {elapsed:?}"
         );
         Ok(())
     }

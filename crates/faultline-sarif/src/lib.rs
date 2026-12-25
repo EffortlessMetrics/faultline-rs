@@ -56,7 +56,7 @@ fn build_run(report: &AnalysisReport) -> SarifRun {
         .map(|pc| SarifLocation {
             physical_location: SarifPhysicalLocation {
                 artifact_location: SarifArtifactLocation {
-                    uri: pc.path.clone(),
+                    uri: path_to_uri(&pc.path),
                 },
             },
         })
@@ -73,7 +73,7 @@ fn build_run(report: &AnalysisReport) -> SarifRun {
         tool: SarifTool {
             driver: SarifToolDriver {
                 name: "faultline".to_string(),
-                version: report.schema_version.clone(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
             },
         },
         results: {
@@ -87,7 +87,7 @@ fn build_run(report: &AnalysisReport) -> SarifRun {
                     .map(|entry| SarifLocation {
                         physical_location: SarifPhysicalLocation {
                             artifact_location: SarifArtifactLocation {
-                                uri: entry.path.clone(),
+                                uri: path_to_uri(&entry.path),
                             },
                         },
                     })
@@ -109,6 +109,22 @@ fn build_run(report: &AnalysisReport) -> SarifRun {
             results
         },
     }
+}
+
+/// Encodes a repository path as the relative URI reference that SARIF requires.
+///
+/// Bytes that RFC 3986 allows in a path segment stay as they are, except `:`,
+/// which would read as a scheme in the first segment.
+fn path_to_uri(path: &str) -> String {
+    let mut uri = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=@".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
 }
 
 // --- Internal SARIF structs ---
@@ -178,7 +194,7 @@ mod tests {
 
     fn sample_report(outcome: LocalizationOutcome) -> AnalysisReport {
         AnalysisReport {
-            schema_version: "0.1.0".into(),
+            schema_version: ANALYSIS_REPORT_SCHEMA_VERSION.into(),
             run_id: "run-1".into(),
             created_at_epoch_seconds: 1700000000,
             request: AnalysisRequest {
@@ -238,7 +254,10 @@ mod tests {
                 .is_some_and(|text| text.contains("sarif-schema-2.1.0"))
         );
         assert_eq!(v["runs"][0]["tool"]["driver"]["name"], "faultline");
-        assert_eq!(v["runs"][0]["tool"]["driver"]["version"], "0.1.0");
+        assert_eq!(
+            v["runs"][0]["tool"]["driver"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
         assert_eq!(v["runs"][0]["results"][0]["level"], "error");
         assert!(
             v["runs"][0]["results"][0]["message"]["text"]
@@ -306,6 +325,63 @@ mod tests {
                 .as_array()
                 .is_some_and(Vec::is_empty)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sarif_paths_are_encoded_as_uri_references() -> serde_json::Result<()> {
+        let cases = [
+            ("src/main.rs", "src/main.rs"),
+            ("packages/@scope/a+b.ts", "packages/@scope/a+b.ts"),
+            ("docs/My Guide.md", "docs/My%20Guide.md"),
+            ("src/a#b.rs", "src/a%23b.rs"),
+            ("notes/100%.txt", "notes/100%25.txt"),
+            ("what?.txt", "what%3F.txt"),
+            ("a:b.txt", "a%3Ab.txt"),
+            ("app/[id]/page.tsx", "app/%5Bid%5D/page.tsx"),
+            ("back\\slash.txt", "back%5Cslash.txt"),
+            ("docs/caf\u{e9}.md", "docs/caf%C3%A9.md"),
+        ];
+        let mut report = sample_report(LocalizationOutcome::Inconclusive {
+            reasons: vec![AmbiguityReason::MissingPassBoundary],
+        });
+        report.changed_paths = cases
+            .iter()
+            .map(|(path, _)| PathChange {
+                status: ChangeStatus::Modified,
+                path: (*path).into(),
+            })
+            .collect();
+        report.suspect_surface = cases
+            .iter()
+            .map(|(path, _)| SuspectEntry {
+                path: (*path).into(),
+                priority_score: 100,
+                surface_kind: "other".into(),
+                change_status: ChangeStatus::Modified,
+                is_execution_surface: false,
+                owner_hint: None,
+            })
+            .collect();
+
+        let json = to_sarif(&report, &RedactionPolicy::none())?;
+        let v: serde_json::Value = serde_json::from_str(&json)?;
+        let expected: Vec<Option<&str>> = cases.iter().map(|(_, uri)| Some(*uri)).collect();
+        for result in 0..2 {
+            let uris: Option<Vec<Option<&str>>> = v
+                .pointer(&format!("/runs/0/results/{result}/locations"))
+                .and_then(serde_json::Value::as_array)
+                .map(|locations| {
+                    locations
+                        .iter()
+                        .map(|loc| {
+                            loc.pointer("/physicalLocation/artifactLocation/uri")?
+                                .as_str()
+                        })
+                        .collect()
+                });
+            assert_eq!(uris.as_ref(), Some(&expected));
+        }
         Ok(())
     }
 

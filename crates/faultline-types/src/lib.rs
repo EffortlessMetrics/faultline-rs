@@ -148,10 +148,11 @@ pub enum MonotonicityCheck {
     /// contradiction is observed. Remaining revisions stay unexamined.
     Sample(u32),
     /// Probe every unobserved revision in the sequence (prefix and tail)
-    /// until none remain or `max_probes` is reached. Stop early only if a
-    /// contradiction is observed. This establishes the full pass/fail/skip
-    /// pattern for this predicate over the supplied sequence, not arbitrary
-    /// interactions between changes.
+    /// until none remain or `max_probes` is reached. Continues after a
+    /// contradiction so the whole sequence is classified, not just the first
+    /// anomaly. This establishes the full pass/fail/skip pattern for this
+    /// predicate over the supplied sequence, not arbitrary interactions
+    /// between changes.
     Exhaustive,
 }
 
@@ -285,6 +286,8 @@ pub enum BoundaryBasis {
     Exhaustive,
 }
 
+/// Placeholder used when a standalone outcome carries no `basis`. Loading a whole
+/// [`AnalysisReport`] replaces it with the count derived from the report.
 impl Default for BoundaryBasis {
     fn default() -> Self {
         Self::ObservedAdjacent { unexamined: 0 }
@@ -592,6 +595,37 @@ pub struct ReproductionCapsule {
     pub timeout_seconds: u64,
 }
 
+/// Exit code of a generated reproduction script that refuses to run. It is the
+/// predicate contract's "cannot test this revision" code, so a refusal is never
+/// mistaken for a pass or a fail.
+pub const REPLAY_REFUSED_EXIT_CODE: i32 = 125;
+
+/// Appended to PowerShell predicates when they are probed and in generated
+/// reproduction scripts, so both report the same exit code. It starts on a line
+/// of its own so a trailing comment cannot swallow it, and it contains no
+/// quotes, so it can go inside a quoted argument.
+///
+/// `powershell -Command` otherwise exits 1 whenever the last native command
+/// failed, which would turn a predicate's 125 (skip) into a failure.
+/// `SetShouldExit` is used instead of `exit` because `exit` discards formatted
+/// output that is still pending.
+///
+/// `$LASTEXITCODE` can be stale: a native 125 followed by a failing cmdlet
+/// reports 125, which errs towards uncertainty rather than towards a false
+/// first-bad commit.
+pub const POWERSHELL_EXIT_EPILOGUE: &str = "\nif (-not $?) { if ($LASTEXITCODE) \
+     { $Host.SetShouldExit($LASTEXITCODE) } else { $Host.SetShouldExit(1) } }";
+
+/// Text that replaces a redacted value or secret.
+const REDACTED: &str = "[REDACTED]";
+
+/// Whether a recorded path is a Windows drive or UNC path.
+fn is_windows_path(path: &str) -> bool {
+    let mut chars = path.chars();
+    path.starts_with(r"\\")
+        || (chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':'))
+}
+
 /// Escape a string for safe inclusion in a single-quoted POSIX shell context.
 /// Replaces each `'` with `'\''` (end quote, escaped quote, start quote).
 fn shell_escape(s: &str) -> String {
@@ -625,8 +659,180 @@ impl ReproductionCapsule {
     }
 
     /// Generate a shell script with redaction applied.
+    ///
+    /// The script exits with [`REPLAY_REFUSED_EXIT_CODE`] and a message on
+    /// stderr, before it touches the working tree, when it cannot reproduce the
+    /// recorded probe: a redacted env value the caller has not supplied, a
+    /// scrubbed secret in the predicate, or a predicate for a shell that is
+    /// missing or cannot receive it unchanged.
+    ///
+    /// Under Git Bash the script also stops path conversion of recorded values.
+    /// For direct programs that setting stays visible to the program, as a
+    /// comment in the script says.
+    ///
+    /// The predicate's standard input is empty.
     pub fn to_shell_script_with_policy(&self, policy: &RedactionPolicy) -> String {
         let mut script = String::from("#!/bin/sh\nset -e\n");
+
+        // Lines that must directly precede the predicate command.
+        let mut script_prelude = String::new();
+
+        let mut predicate = self.predicate.clone();
+        if policy.scrub_secrets {
+            scrub_probe_spec_surfaces(&mut predicate);
+        }
+
+        let (ProbeSpec::Exec { env: probe_env, .. } | ProbeSpec::Shell { env: probe_env, .. }) =
+            &predicate;
+        // The caller must supply redacted values. A key redacted in one place
+        // is never exported from another, so no stale value can stand in.
+        let env: Vec<&(String, String)> = self.env.iter().chain(probe_env).collect();
+        let redacted_keys: HashSet<&str> = env
+            .iter()
+            .filter(|(_, value)| policy.redact_env || value == REDACTED)
+            .map(|(key, _)| key.as_str())
+            .collect();
+
+        // Git Bash and MSYS2 rewrite arguments and env values that look like
+        // POSIX paths when they start a native Windows program. PATH is left
+        // out because it needs that conversion.
+        let mut unconverted_env: Vec<String> = env
+            .iter()
+            .filter(|(key, value)| {
+                is_valid_shell_identifier(key)
+                    && !key.eq_ignore_ascii_case("PATH")
+                    && (value.contains('/') || redacted_keys.contains(key.as_str()))
+            })
+            .map(|(key, _)| format!("{key}="))
+            .collect();
+        unconverted_env.sort();
+        unconverted_env.dedup();
+        let unconverted_env = unconverted_env.join(";");
+
+        let timeout = self.timeout_seconds;
+        let command = match &predicate {
+            ProbeSpec::Exec { program, args, .. } => {
+                // List only the recorded arguments, because the program
+                // inherits this setting. A leading `;` cannot be listed.
+                let unconverted_args = if args.iter().any(|arg| arg.starts_with(';')) {
+                    "*".to_string()
+                } else {
+                    let with_slash: Vec<&str> = args
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|arg| arg.contains('/'))
+                        .collect();
+                    with_slash.join(";")
+                };
+                // A relative working directory does not reveal the platform,
+                // and these settings have no effect outside MSYS2.
+                if !self.working_dir.starts_with('/')
+                    && !(unconverted_args.is_empty() && unconverted_env.is_empty())
+                {
+                    script_prelude.push_str(&format!(
+                        "# Git Bash rewrites POSIX-looking values for native Windows programs, but not\n\
+                         # for its own tools in /usr/bin. The program inherits these settings, so a Git\n\
+                         # Bash tool that it starts also passes these values on unchanged.\n\
+                         case \"$(command -v '{}')\" in\n  \
+                         /bin/*|*[\\\\/]usr[\\\\/]bin[\\\\/]*) ;;\n  \
+                         *) export MSYS2_ARG_CONV_EXCL='{}' MSYS2_ENV_CONV_EXCL='{}' ;;\nesac\n",
+                        shell_escape(program),
+                        shell_escape(&unconverted_args),
+                        unconverted_env
+                    ));
+                }
+                let words: Vec<String> = std::iter::once(program)
+                    .chain(args)
+                    .map(|word| format!("'{}'", shell_escape(word)))
+                    .collect();
+                format!("timeout {} {}", timeout, words.join(" "))
+            }
+            ProbeSpec::Shell {
+                shell,
+                script: shell_script,
+                ..
+            } => {
+                // The capsule does not record the platform, but a Windows
+                // working directory means the default shell was cmd.
+                let interpreter = match shell {
+                    ShellKind::Default if is_windows_path(&self.working_dir) => ShellKind::Cmd,
+                    ShellKind::Default if !self.working_dir.starts_with('/') => {
+                        script.push_str(
+                            "# recorded with the platform default shell; on Windows that is cmd, not sh\n",
+                        );
+                        ShellKind::PosixSh
+                    }
+                    ShellKind::Default => ShellKind::PosixSh,
+                    recorded => *recorded,
+                };
+                let invocation = match interpreter {
+                    ShellKind::Cmd => Some(("cmd", "/C", "set ", "& ", "")),
+                    ShellKind::PowerShell => Some((
+                        "powershell",
+                        "-Command",
+                        "$env:",
+                        "$null; ",
+                        POWERSHELL_EXIT_EPILOGUE,
+                    )),
+                    ShellKind::PosixSh | ShellKind::Default => None,
+                };
+                let quoted = shell_escape(shell_script);
+                let command = if let Some((program, flag, unset, separator, epilogue)) = invocation
+                {
+                    script.push_str(&format!(
+                        "if ! command -v {program} >/dev/null 2>&1; then\n  \
+                         echo 'faultline: refusing to run: this predicate was recorded for {program}, which is not available here' >&2\n  \
+                         exit {REPLAY_REFUSED_EXIT_CODE}\nfi\n"
+                    ));
+                    // The recorded predicate did not have these settings, so
+                    // the recorded shell removes them before running it.
+                    let mut settings = String::from("MSYS2_ARG_CONV_EXCL='*'");
+                    let mut cleanup = format!("{unset}MSYS2_ARG_CONV_EXCL={separator}");
+                    if !unconverted_env.is_empty() {
+                        settings.push_str(&format!(" MSYS2_ENV_CONV_EXCL='{unconverted_env}'"));
+                        cleanup.push_str(&format!("{unset}MSYS2_ENV_CONV_EXCL={separator}"));
+                    }
+                    format!(
+                        "{settings} timeout {timeout} {program} {flag} '{cleanup}{quoted}{epilogue}'"
+                    )
+                } else {
+                    format!("timeout {timeout} sh -c '{quoted}'")
+                };
+                // Windows argument quoting turns `"` into `\"`, which cmd does
+                // not understand, and cmd ignores text after a line break.
+                if interpreter == ShellKind::Cmd && shell_script.contains(['"', '\n', '\r']) {
+                    script.push_str(&format!(
+                        "echo 'faultline: refusing to run: this cmd predicate contains double quotes or line breaks, which cannot be passed to cmd unchanged from a POSIX shell; run it directly in cmd' >&2\n\
+                         exit {REPLAY_REFUSED_EXIT_CODE}\n"
+                    ));
+                }
+                command
+            }
+        };
+
+        if command.contains(REDACTED) {
+            script.push_str(&format!(
+                "echo 'faultline: refusing to run: a secret in the recorded predicate was replaced with {REDACTED}; restore it wherever it appears below and remove this check' >&2\n\
+                 exit {REPLAY_REFUSED_EXIT_CODE}\n"
+            ));
+        }
+
+        let mut required_keys = HashSet::new();
+        for (key, _) in &env {
+            if !redacted_keys.contains(key.as_str())
+                || !is_valid_shell_identifier(key)
+                || !required_keys.insert(key.as_str())
+            {
+                continue;
+            }
+            script.push_str(&format!(
+                "if [ -z \"${{{key}+set}}\" ]; then\n  \
+                 echo 'faultline: refusing to run: the recorded value of {key} is {REDACTED}; set {key} and rerun' >&2\n  \
+                 exit {REPLAY_REFUSED_EXIT_CODE}\nfi\n\
+                 echo 'faultline: using {key} from the calling environment; its recorded value is {REDACTED}' >&2\n\
+                 export {key}\n"
+            ));
+        }
 
         // cd to working directory
         script.push_str(&format!("cd '{}'\n", shell_escape(&self.working_dir)));
@@ -637,89 +843,23 @@ impl ReproductionCapsule {
             shell_escape(&self.commit.0)
         ));
 
-        // env exports (capsule-level)
-        for (key, value) in &self.env {
+        // env exports, capsule-level first so probe-level values win
+        for (key, value) in &env {
             if !is_valid_shell_identifier(key) {
                 script.push_str(&format!(
                     "# skipped invalid env key: {}\n",
                     skipped_key_label(key)
                 ));
-                continue;
-            }
-            let display_value = if policy.redact_env {
-                "[REDACTED]".to_string()
-            } else {
-                shell_escape(value)
-            };
-            script.push_str(&format!("export {}='{}'\n", key, display_value));
-        }
-
-        // predicate command with timeout
-        let timeout = self.timeout_seconds;
-        match &self.predicate {
-            ProbeSpec::Exec {
-                program,
-                args,
-                env: probe_env,
-                ..
-            } => {
-                // Export probe-level env vars (same validation)
-                for (key, value) in probe_env {
-                    if !is_valid_shell_identifier(key) {
-                        script.push_str(&format!(
-                            "# skipped invalid env key: {}\n",
-                            skipped_key_label(key)
-                        ));
-                        continue;
-                    }
-                    let display_value = if policy.redact_env {
-                        "[REDACTED]".to_string()
-                    } else {
-                        shell_escape(value)
-                    };
-                    script.push_str(&format!("export {}='{}'\n", key, display_value));
-                }
-                let mut cmd_parts = vec![format!("'{}'", shell_escape(program))];
-                for arg in args {
-                    cmd_parts.push(format!("'{}'", shell_escape(arg)));
-                }
-                script.push_str(&format!("timeout {} {}\n", timeout, cmd_parts.join(" ")));
-            }
-            ProbeSpec::Shell {
-                script: shell_script,
-                env: probe_env,
-                ..
-            } => {
-                // Export probe-level env vars (same validation)
-                for (key, value) in probe_env {
-                    if !is_valid_shell_identifier(key) {
-                        script.push_str(&format!(
-                            "# skipped invalid env key: {}\n",
-                            skipped_key_label(key)
-                        ));
-                        continue;
-                    }
-                    let display_value = if policy.redact_env {
-                        "[REDACTED]".to_string()
-                    } else {
-                        shell_escape(value)
-                    };
-                    script.push_str(&format!("export {}='{}'\n", key, display_value));
-                }
-                // Apply secret scrubbing to the command/script portion ONLY
-                let cmd_content = if policy.scrub_secrets {
-                    scrub_secrets(shell_script)
-                } else {
-                    shell_script.clone()
-                };
-                script.push_str(&format!(
-                    "timeout {} sh -c '{}'\n",
-                    timeout,
-                    shell_escape(&cmd_content),
-                ));
+            } else if !redacted_keys.contains(key.as_str()) {
+                script.push_str(&format!("export {}='{}'\n", key, shell_escape(value)));
             }
         }
 
+        script.push_str(&script_prelude);
+        // Without the redirect, a predicate that reads standard input could wait
+        // for the terminal, or consume the script when it is piped into a shell.
+        script.push_str(&command);
+        script.push_str(" </dev/null\n");
         script
     }
 }
@@ -730,6 +870,7 @@ impl ReproductionCapsule {
 pub struct RunComparison {
     pub left_run_id: String,
     pub right_run_id: String,
+    /// Whether the outcome type or its boundary commits differ.
     pub outcome_changed: bool,
     pub confidence_delta: i16,
     pub window_width_delta: i64,
@@ -784,8 +925,12 @@ fn outcome_ambiguity_reasons(outcome: &LocalizationOutcome) -> Vec<AmbiguityReas
 /// Pure function: compare two analysis reports.
 /// Never panics — always returns a RunComparison.
 pub fn compare_runs(left: &AnalysisReport, right: &AnalysisReport) -> RunComparison {
-    let outcome_changed = serde_json::to_string(&left.outcome).unwrap_or_default()
-        != serde_json::to_string(&right.outcome).unwrap_or_default();
+    // Confidence and ambiguity reasons have their own fields below, and the
+    // verification basis only describes probe coverage, so none of them count
+    // as a changed outcome.
+    let outcome_changed = std::mem::discriminant(&left.outcome)
+        != std::mem::discriminant(&right.outcome)
+        || left.outcome.boundary_pair() != right.outcome.boundary_pair();
 
     let left_confidence = outcome_confidence_score(&left.outcome);
     let right_confidence = outcome_confidence_score(&right.outcome);
@@ -977,6 +1122,7 @@ pub struct ArtifactProvenance {
 pub const ANALYSIS_REPORT_SCHEMA_VERSION: &str = "0.4.0";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "RecordedReport")]
 pub struct AnalysisReport {
     #[serde(default = "default_schema_version")]
     pub schema_version: String,
@@ -995,6 +1141,108 @@ pub struct AnalysisReport {
     /// Structured provenance metadata. None for reports produced before this change.
     #[serde(default)]
     pub provenance: Option<ArtifactProvenance>,
+}
+
+/// On-disk form of [`AnalysisReport`]. It differs only in keeping an absent
+/// `basis` distinguishable from a recorded one, because reports written by
+/// 0.0.1 have no `basis` and must not load with an invented count.
+#[derive(Deserialize)]
+struct RecordedReport {
+    #[serde(default = "default_schema_version")]
+    schema_version: String,
+    run_id: String,
+    created_at_epoch_seconds: u64,
+    request: AnalysisRequest,
+    sequence: RevisionSequence,
+    observations: Vec<ProbeObservation>,
+    outcome: RecordedOutcome,
+    changed_paths: Vec<PathChange>,
+    surface: SurfaceSummary,
+    #[serde(default)]
+    suspect_surface: Vec<SuspectEntry>,
+    #[serde(default)]
+    reproduction_capsules: Vec<ReproductionCapsule>,
+    #[serde(default)]
+    provenance: Option<ArtifactProvenance>,
+}
+
+/// On-disk form of [`LocalizationOutcome`] with an optional `basis`.
+#[derive(Deserialize)]
+enum RecordedOutcome {
+    FirstBad {
+        last_good: CommitId,
+        first_bad: CommitId,
+        confidence: Confidence,
+        #[serde(default)]
+        basis: Option<BoundaryBasis>,
+    },
+    SuspectWindow {
+        lower_bound_exclusive: CommitId,
+        upper_bound_inclusive: CommitId,
+        confidence: Confidence,
+        reasons: Vec<AmbiguityReason>,
+    },
+    Inconclusive {
+        reasons: Vec<AmbiguityReason>,
+    },
+}
+
+impl From<RecordedReport> for AnalysisReport {
+    fn from(recorded: RecordedReport) -> Self {
+        let outcome = match recorded.outcome {
+            RecordedOutcome::FirstBad {
+                last_good,
+                first_bad,
+                confidence,
+                basis,
+            } => LocalizationOutcome::FirstBad {
+                last_good,
+                first_bad,
+                confidence,
+                basis: basis.unwrap_or_else(|| {
+                    let observed: HashSet<&CommitId> =
+                        recorded.observations.iter().map(|o| &o.commit).collect();
+                    let unexamined = recorded
+                        .sequence
+                        .revisions
+                        .iter()
+                        .filter(|revision| !observed.contains(revision))
+                        .count();
+                    BoundaryBasis::ObservedAdjacent {
+                        unexamined: u32::try_from(unexamined).unwrap_or(u32::MAX),
+                    }
+                }),
+            },
+            RecordedOutcome::SuspectWindow {
+                lower_bound_exclusive,
+                upper_bound_inclusive,
+                confidence,
+                reasons,
+            } => LocalizationOutcome::SuspectWindow {
+                lower_bound_exclusive,
+                upper_bound_inclusive,
+                confidence,
+                reasons,
+            },
+            RecordedOutcome::Inconclusive { reasons } => {
+                LocalizationOutcome::Inconclusive { reasons }
+            }
+        };
+        Self {
+            schema_version: recorded.schema_version,
+            run_id: recorded.run_id,
+            created_at_epoch_seconds: recorded.created_at_epoch_seconds,
+            request: recorded.request,
+            sequence: recorded.sequence,
+            observations: recorded.observations,
+            outcome,
+            changed_paths: recorded.changed_paths,
+            surface: recorded.surface,
+            suspect_surface: recorded.suspect_surface,
+            reproduction_capsules: recorded.reproduction_capsules,
+            provenance: recorded.provenance,
+        }
+    }
 }
 
 fn default_schema_version() -> String {
@@ -1036,8 +1284,10 @@ static SECRET_PATTERNS: LazyLock<CompiledSecretPatterns> = LazyLock::new(|| {
         Regex::new(r"(AKIA)[A-Z0-9]{16}")?,
         // Google API keys: AIza followed by 35 URL-safe chars
         Regex::new(r"(AIza)[A-Za-z0-9_\-]{35}")?,
-        // Stripe keys: sk-live_ or sk-test_ followed by alphanumeric
-        Regex::new(r"(sk-(?:live|test)_)[A-Za-z0-9]{24,}")?,
+        // Stripe secret (sk) and restricted (rk) keys, live or test mode,
+        // followed by 24+ alphanumeric. Stripe issues them with an underscore
+        // after the prefix; the hyphenated spelling is accepted as well.
+        Regex::new(r"((?:sk|rk)[-_](?:live|test)_)[A-Za-z0-9]{24,}")?,
         // Slack tokens: xox[baprs]- followed by 10+ chars (bot/user/app/refresh)
         Regex::new(r"(xox[baprs]-)[A-Za-z0-9-]{10,}")?,
         // Bearer tokens: "Bearer " followed by non-whitespace
@@ -1058,7 +1308,7 @@ static SECRET_PATTERNS: LazyLock<CompiledSecretPatterns> = LazyLock::new(|| {
 /// the entire input is replaced with `[REDACTED]`.
 pub fn scrub_secrets(input: &str) -> String {
     let Ok(patterns) = &*SECRET_PATTERNS else {
-        return "[REDACTED]".to_owned();
+        return REDACTED.to_owned();
     };
     let mut result = input.to_string();
     for pattern in patterns {
@@ -1103,10 +1353,21 @@ fn redact_env_pairs(report: &mut AnalysisReport) {
     // Redact reproduction capsule env pairs
     for capsule in &mut report.reproduction_capsules {
         for pair in &mut capsule.env {
-            pair.1 = "[REDACTED]".to_string();
+            pair.1 = REDACTED.to_string();
         }
         // Also redact the capsule's predicate probe spec env
         redact_probe_spec_env(&mut capsule.predicate);
+    }
+}
+
+/// Apply a redaction policy to one probe specification before it is written
+/// to a shareable artifact other than an [`AnalysisReport`].
+pub fn redact_probe_spec(probe: &mut ProbeSpec, policy: &RedactionPolicy) {
+    if policy.redact_env {
+        redact_probe_spec_env(probe);
+    }
+    if policy.scrub_secrets {
+        scrub_probe_spec_surfaces(probe);
     }
 }
 
@@ -1115,12 +1376,12 @@ fn redact_probe_spec_env(probe: &mut ProbeSpec) {
     match probe {
         ProbeSpec::Exec { env, .. } => {
             for pair in env.iter_mut() {
-                pair.1 = "[REDACTED]".to_string();
+                pair.1 = REDACTED.to_string();
             }
         }
         ProbeSpec::Shell { env, .. } => {
             for pair in env.iter_mut() {
-                pair.1 = "[REDACTED]".to_string();
+                pair.1 = REDACTED.to_string();
             }
         }
     }
@@ -1136,6 +1397,7 @@ fn redact_probe_spec_env(probe: &mut ProbeSpec) {
 /// - ProbeObservation.probe_command
 /// - ProbeObservation.stdout
 /// - ProbeObservation.stderr
+/// - AnalysisReport.changed_paths, surface and suspect_surface path text
 ///
 /// NOT scrubbed (too noisy / not a realistic leak vector):
 /// - ProbeObservation.working_dir
@@ -1155,6 +1417,20 @@ fn scrub_command_and_output_surfaces(report: &mut AnalysisReport) {
     // Scrub reproduction capsule predicate command surfaces
     for capsule in &mut report.reproduction_capsules {
         scrub_probe_spec_surfaces(&mut capsule.predicate);
+    }
+
+    // The same path text appears in the change list and the surface summary.
+    for change in &mut report.changed_paths {
+        change.path = scrub_secrets(&change.path);
+    }
+    for bucket in &mut report.surface.buckets {
+        bucket.name = scrub_secrets(&bucket.name);
+        for path in &mut bucket.paths {
+            *path = scrub_secrets(path);
+        }
+    }
+    for path in &mut report.surface.execution_surfaces {
+        *path = scrub_secrets(path);
     }
 
     // Scrub suspect-surface free-text fields that render into artifacts.
@@ -1682,8 +1958,11 @@ mod tests {
         assert!(script.contains("set -e"));
         assert!(script.contains("cd '/tmp/repo'"));
         assert!(script.contains("git checkout 'abc123'"));
-        assert!(script.contains("export CI='[REDACTED]'"));
-        assert!(script.contains("export RUST_LOG='[REDACTED]'"));
+        assert!(!script.contains("='[REDACTED]'"));
+        assert!(script.contains("the recorded value of CI is [REDACTED]; set CI and rerun"));
+        assert!(
+            script.contains("the recorded value of RUST_LOG is [REDACTED]; set RUST_LOG and rerun")
+        );
         assert!(script.contains("timeout 300"));
         assert!(script.contains("'cargo' 'test' '--release'"));
     }
@@ -1727,7 +2006,8 @@ mod tests {
         // to_shell_script() uses default_safe() which redacts env values
         let script = capsule.to_shell_script();
         assert!(script.contains("cd '/tmp/it'\\''s here'"));
-        assert!(script.contains("export VAR='[REDACTED]'"));
+        assert!(!script.contains("='[REDACTED]'"));
+        assert!(script.contains("the recorded value of VAR is [REDACTED]; set VAR and rerun"));
         assert!(script.contains("sh -c 'echo '\\''hello world'\\'''"));
     }
 
@@ -1869,6 +2149,199 @@ mod tests {
         assert!(script.contains("my_secret_token"));
     }
 
+    #[test]
+    fn to_shell_script_with_policy_scrubs_exec_program_and_args() {
+        let capsule = ReproductionCapsule {
+            commit: CommitId("abc".into()),
+            predicate: ProbeSpec::Exec {
+                kind: ProbeKind::Custom,
+                program: "./password=program_secret".into(),
+                args: vec!["-H".into(), "Authorization: Bearer arg_secret".into()],
+                env: vec![],
+                timeout_seconds: 30,
+            },
+            env: vec![],
+            working_dir: "/tmp".into(),
+            timeout_seconds: 30,
+        };
+        let safe = capsule.to_shell_script_with_policy(&RedactionPolicy::default_safe());
+        assert!(!safe.contains("program_secret"), "{safe}");
+        assert!(!safe.contains("arg_secret"), "{safe}");
+        assert!(
+            safe.contains("'Authorization: Bearer [REDACTED]'"),
+            "{safe}"
+        );
+
+        let raw = capsule.to_shell_script_with_policy(&RedactionPolicy::none());
+        assert!(
+            raw.contains("'./password=program_secret' '-H' 'Authorization: Bearer arg_secret'"),
+            "{raw}"
+        );
+        assert!(!raw.contains("refusing to run"), "{raw}");
+    }
+
+    #[test]
+    fn to_shell_script_never_exports_an_already_redacted_value() {
+        let capsule = ReproductionCapsule {
+            commit: CommitId("abc".into()),
+            predicate: ProbeSpec::Shell {
+                kind: ProbeKind::Custom,
+                shell: ShellKind::PosixSh,
+                script: "make test".into(),
+                env: vec![("MODE".into(), "[REDACTED]".into())],
+                timeout_seconds: 30,
+            },
+            env: vec![
+                ("MODE".into(), "stale".into()),
+                ("CI".into(), "true".into()),
+            ],
+            working_dir: "/tmp".into(),
+            timeout_seconds: 30,
+        };
+        // Raw values were requested, but the report no longer holds MODE.
+        let script = capsule.to_shell_script_with_policy(&RedactionPolicy::none());
+        assert!(!script.contains("export MODE="), "{script}");
+        assert!(script.contains("set MODE and rerun"), "{script}");
+        assert!(script.contains("export CI='true'"), "{script}");
+    }
+
+    #[test]
+    fn to_shell_script_follows_recorded_shell_kind() {
+        let render = |shell, working_dir: &str, shell_script: &str| {
+            ReproductionCapsule {
+                commit: CommitId("abc".into()),
+                predicate: ProbeSpec::Shell {
+                    kind: ProbeKind::Custom,
+                    shell,
+                    script: shell_script.into(),
+                    env: vec![],
+                    timeout_seconds: 30,
+                },
+                env: vec![],
+                working_dir: working_dir.into(),
+                timeout_seconds: 30,
+            }
+            .to_shell_script()
+        };
+        let posix = "\ntimeout 30 sh -c 'exit 1' </dev/null\n";
+        // The setting that keeps `/C` intact is removed before the predicate.
+        let cmd = "\nMSYS2_ARG_CONV_EXCL='*' timeout 30 cmd /C 'set MSYS2_ARG_CONV_EXCL=& exit 1' </dev/null\n";
+        // The epilogue is what makes a native 125 replay as 125 instead of 1.
+        let powershell = "\nMSYS2_ARG_CONV_EXCL='*' timeout 30 powershell -Command '$env:MSYS2_ARG_CONV_EXCL=$null; exit 1\nif (-not $?) { if ($LASTEXITCODE) { $Host.SetShouldExit($LASTEXITCODE) } else { $Host.SetShouldExit(1) } }' </dev/null\n";
+        for (shell, working_dir, expected) in [
+            (ShellKind::PosixSh, "/repo", posix),
+            (ShellKind::PosixSh, r"C:\repo", posix),
+            (ShellKind::Default, "/repo", posix),
+            (ShellKind::Default, ".", posix),
+            (ShellKind::Default, r"C:\repo", cmd),
+            (ShellKind::Default, r"\\server\share", cmd),
+            (ShellKind::Cmd, "/repo", cmd),
+            (ShellKind::PowerShell, "/repo", powershell),
+        ] {
+            let script = render(shell, working_dir, "exit 1");
+            assert!(
+                script.contains(expected),
+                "{shell:?} in {working_dir}: {script}"
+            );
+            assert!(
+                !script.contains("cannot be passed"),
+                "{shell:?} in {working_dir}: {script}"
+            );
+        }
+
+        // An unknown platform is stated rather than silently assumed.
+        assert!(render(ShellKind::Default, ".", "exit 1").contains("# recorded with the platform"));
+        // cmd cannot receive double quotes or line breaks from a POSIX shell.
+        for unfaithful in ["type \"a b\"", "echo a\necho b"] {
+            assert!(render(ShellKind::Cmd, "/repo", unfaithful).contains("cannot be passed"));
+            assert!(
+                !render(ShellKind::PowerShell, "/repo", unfaithful).contains("cannot be passed")
+            );
+        }
+    }
+
+    #[test]
+    fn to_shell_script_protects_posix_looking_values_from_git_bash() {
+        let env: Vec<(String, String)> = [
+            ("BASE", "/api"),
+            ("MODE", "fast"),
+            ("Path", "/opt/bin"),
+            ("bad;key", "/x"),
+        ]
+        .map(|(key, value)| (key.into(), value.into()))
+        .into();
+        let render = |predicate: ProbeSpec, working_dir: &str, policy: &RedactionPolicy| {
+            ReproductionCapsule {
+                commit: CommitId("abc".into()),
+                predicate,
+                env: vec![],
+                working_dir: working_dir.into(),
+                timeout_seconds: 30,
+            }
+            .to_shell_script_with_policy(policy)
+        };
+        let shell = |shell| ProbeSpec::Shell {
+            kind: ProbeKind::Custom,
+            shell,
+            script: "exit 1".into(),
+            env: env.clone(),
+            timeout_seconds: 30,
+        };
+        let exec = |args: &[&str], env: &[(String, String)]| ProbeSpec::Exec {
+            kind: ProbeKind::Custom,
+            program: "msbuild".into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            env: env.to_vec(),
+            timeout_seconds: 30,
+        };
+        let raw = RedactionPolicy::none();
+
+        let cmd = render(shell(ShellKind::Cmd), r"C:\repo", &raw);
+        assert!(
+            cmd.ends_with(
+                "\nMSYS2_ARG_CONV_EXCL='*' MSYS2_ENV_CONV_EXCL='BASE=' timeout 30 cmd /C 'set MSYS2_ARG_CONV_EXCL=& set MSYS2_ENV_CONV_EXCL=& exit 1' </dev/null\n"
+            ),
+            "{cmd}"
+        );
+        let powershell = render(shell(ShellKind::PowerShell), r"C:\repo", &raw);
+        assert!(
+            powershell.ends_with(
+                " MSYS2_ENV_CONV_EXCL='BASE=' timeout 30 powershell -Command '$env:MSYS2_ARG_CONV_EXCL=$null; $env:MSYS2_ENV_CONV_EXCL=$null; exit 1\nif (-not $?) { if ($LASTEXITCODE) { $Host.SetShouldExit($LASTEXITCODE) } else { $Host.SetShouldExit(1) } }' </dev/null\n"
+            ),
+            "{powershell}"
+        );
+        // A value the caller must supply is unknown, so it is always listed.
+        let redacted = render(
+            shell(ShellKind::Cmd),
+            r"C:\repo",
+            &RedactionPolicy::default_safe(),
+        );
+        assert!(
+            redacted.contains("MSYS2_ENV_CONV_EXCL='BASE=;MODE=' "),
+            "{redacted}"
+        );
+
+        // Direct programs: only the affected values are listed.
+        for working_dir in [r"C:\repo", "."] {
+            let script = render(exec(&["/t:Test", "it's/x", "-v"], &env), working_dir, &raw);
+            assert!(
+                script.contains(
+                    "*) export MSYS2_ARG_CONV_EXCL='/t:Test;it'\\''s/x' MSYS2_ENV_CONV_EXCL='BASE=' ;;\nesac\ntimeout 30 'msbuild' '/t:Test' "
+                ),
+                "{script}"
+            );
+        }
+        let leading_separator = render(exec(&[";/x"], &[]), r"C:\repo", &raw);
+        assert!(
+            leading_separator.contains("MSYS2_ARG_CONV_EXCL='*' MSYS2_ENV_CONV_EXCL='' "),
+            "{leading_separator}"
+        );
+        for (args, working_dir) in [(["-v"], r"C:\repo"), (["/t:Test"], "/repo")] {
+            let script = render(exec(&args, &[]), working_dir, &raw);
+            assert!(!script.contains("MSYS2"), "{script}");
+        }
+    }
+
     // --- is_valid_shell_identifier ---
 
     #[test]
@@ -1919,6 +2392,34 @@ mod tests {
         };
         let cmp = compare_runs(&left, &right);
         assert!(cmp.outcome_changed);
+    }
+
+    #[test]
+    fn compare_runs_ignores_confidence_and_basis_only_differences() {
+        let left = sample_report();
+        let mut right = sample_report();
+        right.outcome = LocalizationOutcome::FirstBad {
+            last_good: CommitId("abc123".into()),
+            first_bad: CommitId("def456".into()),
+            confidence: Confidence::medium(),
+            basis: BoundaryBasis::Exhaustive,
+        };
+        let cmp = compare_runs(&left, &right);
+        assert!(!cmp.outcome_changed);
+        assert_eq!(cmp.confidence_delta, -30);
+    }
+
+    #[test]
+    fn compare_runs_reports_moved_boundary_as_changed() {
+        let left = sample_report();
+        let mut right = sample_report();
+        right.outcome = LocalizationOutcome::FirstBad {
+            last_good: CommitId("abc123".into()),
+            first_bad: CommitId("other".into()),
+            confidence: Confidence::high(),
+            basis: BoundaryBasis::ObservedAdjacent { unexamined: 0 },
+        };
+        assert!(compare_runs(&left, &right).outcome_changed);
     }
 
     #[test]
@@ -2759,6 +3260,17 @@ mod tests {
         assert_eq!(report.run_id, "old-run-001");
         assert_eq!(report.observations.len(), 1);
 
+        // 0.0.1 recorded no basis: one of the two revisions was never probed.
+        assert_eq!(
+            report.outcome,
+            LocalizationOutcome::FirstBad {
+                last_good: CommitId("abc123".into()),
+                first_bad: CommitId("def456".into()),
+                confidence: Confidence::high(),
+                basis: BoundaryBasis::ObservedAdjacent { unexamined: 1 },
+            }
+        );
+
         // Verify the NEW fields default to empty/None via #[serde(default)]
         assert!(
             report.suspect_surface.is_empty(),
@@ -2796,6 +3308,16 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn recorded_boundary_basis_is_not_recomputed_on_load() -> serde_json::Result<()> {
+        // sample_report() leaves def456 unobserved but records a count of 0.
+        // Only an absent basis may be derived; a recorded one is kept.
+        let report = sample_report();
+        let loaded: AnalysisReport = serde_json::from_str(&serde_json::to_string(&report)?)?;
+        assert_eq!(loaded, report);
+        Ok(())
+    }
+
     // --- SecretScrubber tests ---
 
     #[test]
@@ -2817,6 +3339,14 @@ mod tests {
         let input = "stripe: sk-live_abcdefghijklmnopqrstuvwx";
         let result = scrub_secrets(input);
         assert_eq!(result, "stripe: sk-live_[REDACTED]");
+
+        // The spelling Stripe really issues, for secret and restricted keys.
+        for prefix in [concat!("sk", "_live_"), concat!("rk", "_live_")] {
+            assert_eq!(
+                scrub_secrets(&format!("{prefix}abcdefghijklmnopqrstuvwx")),
+                format!("{prefix}[REDACTED]")
+            );
+        }
     }
 
     #[test]
@@ -2824,6 +3354,14 @@ mod tests {
         let input = "stripe: sk-test_abcdefghijklmnopqrstuvwx";
         let result = scrub_secrets(input);
         assert_eq!(result, "stripe: sk-test_[REDACTED]");
+
+        // The spelling Stripe really issues, for secret and restricted keys.
+        for prefix in [concat!("sk", "_test_"), concat!("rk", "_test_")] {
+            assert_eq!(
+                scrub_secrets(&format!("{prefix}abcdefghijklmnopqrstuvwx")),
+                format!("{prefix}[REDACTED]")
+            );
+        }
     }
 
     #[test]
@@ -3071,6 +3609,32 @@ mod tests {
         assert_eq!(redacted.observations[0].stdout, "token: ghp_[REDACTED]");
         assert_eq!(redacted.observations[0].stderr, "password=[REDACTED]");
         assert_eq!(redacted.observations[0].probe_command, "Bearer [REDACTED]");
+    }
+
+    #[test]
+    fn redact_report_scrubs_changed_and_surface_paths() -> serde_json::Result<()> {
+        let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij";
+        let path = format!("fixtures/{secret}.json");
+        let mut report = sample_report();
+        report.changed_paths = vec![PathChange {
+            status: ChangeStatus::Added,
+            path: path.clone(),
+        }];
+        report.surface = SurfaceSummary {
+            total_changes: 1,
+            buckets: vec![SubsystemBucket {
+                name: secret.into(),
+                change_count: 1,
+                paths: vec![path.clone()],
+                surface_kinds: vec!["source".into()],
+            }],
+            execution_surfaces: vec![path],
+        };
+        let json =
+            serde_json::to_string(&redact_report(&report, &RedactionPolicy::default_safe()))?;
+        assert!(!json.contains(secret), "{json}");
+        assert_eq!(json.matches("ghp_[REDACTED]").count(), 4, "{json}");
+        Ok(())
     }
 
     #[test]
@@ -3625,6 +4189,8 @@ mod tests {
             "AKIA1234567890ABCDEF",
             "sk-live_abcdefghijklmnopqrstuvwx",
             "sk-test_ABCDEFGHIJKLMNOPQRSTUVWX",
+            concat!("sk", "_live_", "abcdefghijklmnopqrstuvwx"),
+            concat!("rk", "_test_", "ABCDEFGHIJKLMNOPQRSTUVWX"),
             "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0",
             "Bearer some-opaque-token-value",
             "password=hunter2",

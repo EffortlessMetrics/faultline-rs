@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -181,21 +181,31 @@ find the smallest window the results support, then inspect those commits.</p>
 <p>Choose a command you can run repeatedly at older commits. Confirm that it passes
 at your good commit and fails at your bad commit. If <code>cargo test</code> captures the
 problem, use that same command throughout the investigation.</p>
-<p>You need Git and Rust 1.93 or newer. Install the initial release:</p>
-<pre><code class="language-bash">cargo install faultline-rs --version 0.0.1 --locked
+<p>You need Git 2.33 or newer and Rust 1.93 or newer. Install version
+0.1.0:</p>
+<pre><code class="language-bash">cargo install faultline-rs --version 0.1.0 --locked
 </code></pre>
-<p>If the release is not yet available, <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
+<p>You can also <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/BUILDING.md">build from source</a>.
 The executable is named <code>faultline-rs</code>.</p>
 <h2 id="run-the-investigation"><a class="header" href="#run-the-investigation">Run the investigation</a></h2>
 <p>From your project’s directory, replace <code>GOOD_COMMIT</code> with a commit where the
 check passes. Use <code>HEAD</code> as the bad commit only if the check fails there:</p>
 <pre><code class="language-bash">faultline-rs --good GOOD_COMMIT --bad HEAD --cmd "cargo test"
 </code></pre>
+<p>If the history between the two commits contains merged branches, the run may stop
+and ask you to add <code>--first-parent</code>. The good commit must then be on the main line
+of the bad commit.</p>
 <p>For a different check, replace <code>cargo test</code> with your command. Choose the shell
 with <code>--shell</code> when needed. To run a program directly, use <code>--program</code> and supply
 each argument with <code>--arg</code>.
 The <a href="../reference/predicate-contract.html">command contract</a> explains passing,
 failing, skipped and timed-out checks.</p>
+<p>Each check runs in a fresh checkout of the commit being tested. Untracked and
+ignored files are not there, so give a helper script its absolute path. Tools
+that look for configuration in parent directories can still find files from your
+own checkout. If your project has submodules, or a check passes by hand but fails
+at the good commit, read
+<a href="../explanations/localization.html#where-each-probe-runs">where each probe runs</a>.</p>
 <h2 id="read-the-evidence"><a class="header" href="#read-the-evidence">Read the evidence</a></h2>
 <p>Open <code>faultline-report/index.html</code> in your browser. It shows the checked commits,
 their results and the reported regression window.
@@ -217,13 +227,18 @@ the cause and fix it. A flaky command, a timeout or an untestable commit may lea
 a range rather than one commit.</p>
 <h2 id="improve-or-share-the-run"><a class="header" href="#improve-or-share-the-run">Improve or share the run</a></h2>
 <ul>
-<li>Use <code>--retries</code> for a command that sometimes changes its result.</li>
-<li>Repeated investigations can reuse previous results. Fresh rechecks are not
-currently available through the command; see the
-<a href="../reference/cli-flags.html#run-mode-flags">rerun limitation</a>.</li>
+<li>Use <code>--retries</code> for a command that sometimes changes its result; see
+<a href="../howto/use-flake-retries.html">flake retries</a>.</li>
+<li>Repeating the same command reuses its previous results. After you fix the
+environment the check needs, add <code>--force</code> to run every check again, or
+<code>--fresh</code> to delete the saved run and start over; see
+<a href="../reference/cli-flags.html#run-mode-flags">run mode flags</a>.</li>
 <li>Use <code>--output-dir</code> to keep separate investigations in different folders.</li>
 <li>Review reports before sharing them, even though common secret patterns and
 environment values are scrubbed by default.</li>
+<li>Do not share <code>.faultline/runs/</code> in the repository you investigated. It keeps
+unredacted commands, environment values and output so that a run can resume.
+Git ignores it automatically.</li>
 </ul>
 <p>See <a href="../reference/cli-flags.html">CLI options</a> for the full command reference.
 For automated consumers, use the <a href="../reference/artifact-schema.html">report reference</a>.</p>

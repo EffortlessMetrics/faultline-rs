@@ -30,7 +30,7 @@ enum Command {
     /// Run cargo-mutants on configured surfaces
     Mutants {
         /// Target a specific crate (e.g., faultline-localization)
-        #[arg(long)]
+        #[arg(long = "crate")]
         crate_name: Option<String>,
     },
     /// Run fuzz targets (default 60s, --duration to override)
@@ -177,7 +177,7 @@ enum ScaffoldKind {
     /// Create a new test scenario stub
     Scenario {
         name: String,
-        #[arg(long)]
+        #[arg(long = "crate")]
         crate_name: String,
     },
     /// Create a new doc page in the mdBook site
@@ -262,7 +262,16 @@ fn main() -> Result<()> {
             run_cmd(
                 "golden snapshot update",
                 "cargo",
-                &["insta", "test", "--review"],
+                // The running xtask.exe cannot be overwritten on Windows, and
+                // xtask has no snapshots.
+                &[
+                    "insta",
+                    "test",
+                    "--review",
+                    "--workspace",
+                    "--exclude",
+                    "xtask",
+                ],
             )?;
             println!("\n=== golden passed ===");
         }
@@ -270,15 +279,15 @@ fn main() -> Result<()> {
         Command::Mutants { crate_name } => {
             tools::ensure_tool("cargo-mutants", "cargo install cargo-mutants");
             println!("=== mutants ===\n");
-            if let Some(ref name) = crate_name {
-                run_cmd(
-                    "mutation testing",
-                    "cargo",
-                    &["mutants", "-p", name, "--", "--lib"],
-                )?;
-            } else {
-                run_cmd("mutation testing", "cargo", &["mutants", "--", "--lib"])?;
-            }
+            let config = scaffold::workspace_root()?.join("mutants.toml");
+            let config = config
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 path: {}", config.display()))?;
+            run_cmd(
+                "mutation testing",
+                "cargo",
+                &ci::mutants_args(config, crate_name.as_deref()),
+            )?;
             println!("\n=== mutants passed ===");
         }
 
@@ -305,20 +314,10 @@ fn main() -> Result<()> {
 
             let root = xtask::scaffold::workspace_root()?;
 
-            // Step 1: Build mdBook (if mdbook is available) into a nested
-            // scratch directory under target/ so verification never mutates
-            // tracked book output or dirties the checkout. External SUMMARY
-            // chapters (`../../patterns/...`) resolve two levels above the
-            // destination; nesting one level down keeps those side pages
-            // under ignored target/ too. mdBook resolves a relative --dest-dir
-            // against the process cwd, and a Windows absolute path is
-            // misparsed as a URL, so use a repo-root relative path.
+            // Step 1: Build mdBook (if mdbook is available) under target/ so
+            // verification never dirties the checkout.
             if tools::has_tool("mdbook") {
-                run_cmd(
-                    "mdbook build",
-                    "mdbook",
-                    &["build", "docs/book", "--dest-dir", "target/docs-check/book"],
-                )?;
+                xtask::docs_check::build_book(&root)?;
             } else {
                 println!("  mdbook not found, skipping book build");
             }
@@ -611,6 +610,29 @@ mod tests {
                 "xtask --help missing subcommand: {name}\n--- help output ---\n{help}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn documented_crate_flag_is_accepted() -> Result<()> {
+        let cli = Cli::try_parse_from(["xtask", "mutants", "--crate", "faultline-app"])?;
+        anyhow::ensure!(matches!(
+            cli.command,
+            Command::Mutants { crate_name: Some(name) } if name == "faultline-app"
+        ));
+        let cli = Cli::try_parse_from([
+            "xtask",
+            "scaffold",
+            "scenario",
+            "foo",
+            "--crate",
+            "faultline-app",
+        ])?;
+        anyhow::ensure!(matches!(
+            cli.command,
+            Command::Scaffold { kind: ScaffoldKind::Scenario { crate_name, .. } }
+                if crate_name == "faultline-app"
+        ));
         Ok(())
     }
 

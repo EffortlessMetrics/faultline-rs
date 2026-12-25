@@ -11,9 +11,11 @@ This playbook covers how to introduce, validate, and ship a breaking change in t
 | Change a trait signature in `faultline-ports` | Yes | Major bump |
 | Remove or rename a CLI flag | Yes | Major bump |
 | Add a required field to `AnalysisReport` (no `#[serde(default)]`) | Yes | Major bump + schema version bump |
-| Add an optional field with `#[serde(default)]` | No (additive) | Minor bump + schema version bump |
+| Add an optional field with `#[serde(default)]` | Not for JSON readers; yes for Rust code that builds the struct with a literal | Minor bump + schema version bump (major bump at `1.0.0` or later if Rust callers can build the struct) |
 | Add a new CLI flag or subcommand | No (additive) | Minor bump |
 | Internal refactor with no public API change | No | Patch bump |
+
+"Major bump" applies from `1.0.0`. While the workspace is `0.x`, a minor bump (`0.x.0`) is the compatibility boundary for breaking changes.
 
 Public API surface for semver: `faultline-types`, `faultline-codes`, `faultline-ports`, and the CLI flag set.
 
@@ -30,12 +32,7 @@ Before writing code, identify what breaks:
 
 ### 2. Preserve Backward Compatibility Where Possible
 
-Use `#[serde(default)]` on new `AnalysisReport` fields so older JSON files still deserialize:
-
-```rust
-#[serde(default)]
-pub new_field: Vec<NewType>,
-```
+Reports are read through the private `RecordedReport` struct in `faultline-types`, not directly into `AnalysisReport`. For older JSON files to load, add a new `AnalysisReport` field to `RecordedReport` as well, with `#[serde(default)]`, and copy it in `From<RecordedReport>`. See [step 5 of Bumping schema_version](bumping-schema-version.md#5-ensure-backward-compatibility) for the details.
 
 For enum variants, adding a new variant is generally safe for deserialization (existing JSON won't contain it). Removing a variant breaks deserialization of old data.
 
@@ -61,10 +58,10 @@ pub trait HistoryPort {
 ### 4. Run Semver Checks
 
 ```bash
-cargo semver-checks
+cargo xtask release-compat
 ```
 
-This compares the current public API against the last published version. If it reports breaking changes, you need a version bump.
+This runs `cargo semver-checks` for `faultline-types`, `faultline-codes`, and `faultline-ports` against their last published versions. Pull-request CI runs the same command. If it reports breaking changes, you need a version bump.
 
 If `cargo semver-checks` is not installed:
 
@@ -74,7 +71,7 @@ cargo install cargo-semver-checks
 
 ### 5. Bump the Version
 
-Update `version` in the root `Cargo.toml`:
+Update `version` in the root `Cargo.toml`, plus the internal `faultline-*` dependency versions and the release plan described in [RELEASE.md](../../RELEASE.md):
 
 ```toml
 [workspace.package]
@@ -83,8 +80,8 @@ version = "0.3.0"  # was "0.2.0"
 
 Follow semver:
 - Patch (`0.2.x`) — bug fixes, no API changes
-- Minor (`0.x.0`) — additive changes, new features
-- Major (`x.0.0`) — breaking changes
+- Minor (`0.x.0`) — additive changes, new features, and breaking changes before `1.0.0`
+- Major (`x.0.0`) — breaking changes from `1.0.0`
 
 ### 6. Update Golden Snapshots
 
@@ -104,11 +101,11 @@ Breaking changes typically require updates to:
 ### 8. Run Full Validation
 
 ```bash
-cargo xtask ci-full        # formatting, linting, tests, golden, schema
+cargo xtask ci-full        # formatting, linting, policy gates, tests with snapshots, schema, scenarios
 cargo xtask release-check  # cargo-deny, cargo-audit, cargo-semver-checks
 ```
 
-Both must pass before the change can be merged.
+Both must pass. Pull-request CI runs `ci-full` and the semver part of `release-check`; the Release Check workflow runs all of `release-check` on pushes to `main` and `release/**` and on release tags.
 
 ### 9. Get Review
 

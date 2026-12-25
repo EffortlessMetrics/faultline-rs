@@ -176,3 +176,48 @@ sys.exit(0 if marker.exists() else 1)
     );
     Ok(())
 }
+
+#[test]
+fn cli_no_render_with_markdown_writes_the_dossier_it_reports() -> anyhow::Result<()> {
+    let write = |content: &str| {
+        vec![FileOp::Write {
+            path: "state.txt".into(),
+            content: content.into(),
+        }]
+    };
+    let repo = GitRepoBuilder::new()
+        .map_err(anyhow::Error::msg)?
+        .commit("good", write("good"))
+        .commit("bad", write("bad"))
+        .build()
+        .map_err(anyhow::Error::msg)?;
+    let [good, bad] = repo.commits.as_slice() else {
+        anyhow::bail!("fixture must have two commits");
+    };
+    let output_dir = repo.dir.path().join("faultline-report");
+    std::fs::create_dir(&output_dir)?;
+    let dossier = output_dir.join("dossier.md");
+    std::fs::write(&dossier, "stale dossier")?;
+    let result = Command::new(cli_binary())
+        .args(["--repo", &repo.dir.path().display().to_string()])
+        .args(["--good", &good.0, "--bad", &bad.0])
+        .args(["--program", "git", "--arg", "grep", "--arg", "-q"])
+        .args(["--arg", "good", "--arg", "--", "--arg", "state.txt"])
+        .args(["--output-dir", &output_dir.display().to_string()])
+        .args(["--no-render", "--markdown"])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(stdout.contains("dossier.md"), "{stdout}");
+    assert!(
+        std::fs::read_to_string(&dossier)?.contains(&bad.0),
+        "the reported dossier must describe this run"
+    );
+    assert!(!output_dir.join("index.html").exists());
+    Ok(())
+}

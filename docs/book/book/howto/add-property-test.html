@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -196,7 +196,7 @@
 <p>If the crate doesn’t already have <code>proptest</code> in its dev-dependencies, add it:</p>
 <pre><code class="language-toml"># crates/faultline-&lt;name&gt;/Cargo.toml
 [dev-dependencies]
-proptest = "1.5"
+proptest = { workspace = true }
 </code></pre>
 <h2 id="step-3-write-the-property-test"><a class="header" href="#step-3-write-the-property-test">Step 3: Write the property test</a></h2>
 <p>Create or extend the <code>#[cfg(test)]</code> module in the crate’s <code>src/lib.rs</code> (or a dedicated test file).</p>
@@ -264,9 +264,9 @@ fn arb_commit_id() -&gt; impl Strategy&lt;Value = CommitId&gt; {
 <p>Do not suppress or weaken a failing property test without maintainer approval (see the Human Review Gate pattern in the <a href="../../../patterns/catalog.html">Pattern Catalog</a>).</p>
 <h2 id="step-6-update-the-scenario-atlas"><a class="header" href="#step-6-update-the-scenario-atlas">Step 6: Update the Scenario Atlas</a></h2>
 <p>Every test must have a corresponding entry in <code>docs/scenarios/scenario_index.md</code>. Add a row to the appropriate crate tier table:</p>
-<pre><code class="language-markdown">| prop_my_new_property | Brief problem description | `arb_my_type()` | faultline-&lt;crate&gt; | — | Property holds for all valid inputs | Req X.Y |
+<pre><code class="language-markdown">| `prop_my_new_property` | Brief problem description | `arb_my_type()` | faultline-&lt;crate&gt; | — | Property holds for all valid inputs | Req X.Y | domain | Req X.Y | — | faultline-&lt;crate&gt; | P1 | faultline-&lt;crate&gt; | no |
 </code></pre>
-<p>The seven columns are:</p>
+<p>The columns are:</p>
 <ol>
 <li><strong>Scenario</strong> — test function name</li>
 <li><strong>Problem</strong> — one-sentence description of what it verifies</li>
@@ -275,6 +275,13 @@ fn arb_commit_id() -&gt; impl Strategy&lt;Value = CommitId&gt; {
 <li><strong>Artifact</strong> — output artifact validated (or <code>—</code> for pure logic tests)</li>
 <li><strong>Invariant</strong> — the property or invariant asserted</li>
 <li><strong>Refs</strong> — related requirements, ADRs, or doc references</li>
+<li><strong>Tier</strong> — scenario tier, such as <code>domain</code></li>
+<li><strong>Req IDs</strong> — requirement IDs (or <code>—</code>)</li>
+<li><strong>Contract</strong> — artifact or schema contract the test protects (or <code>—</code>)</li>
+<li><strong>Mutation Surface</strong> — crate or module whose mutants the test should catch</li>
+<li><strong>Crit</strong> — criticality, <code>P0</code> to <code>P2</code></li>
+<li><strong>Owner</strong> — crate that owns the test</li>
+<li><strong>Review</strong> — whether changes need human review, <code>yes</code> or <code>no</code></li>
 </ol>
 <h2 id="step-7-verify-ci-passes"><a class="header" href="#step-7-verify-ci-passes">Step 7: Verify CI passes</a></h2>
 <p>Run the fast CI tier to confirm everything compiles and passes:</p>
@@ -283,7 +290,9 @@ fn arb_commit_id() -&gt; impl Strategy&lt;Value = CommitId&gt; {
 <p>Or using the just alias:</p>
 <pre><code class="language-bash">just ci
 </code></pre>
-<p>CI will also verify that your new test has a scenario index entry (the scenario atlas consistency check).</p>
+<p>The fast tier does not check the scenario index. Check it separately, or run <code>cargo xtask ci-full</code>, which includes it:</p>
+<pre><code class="language-bash">cargo xtask check-scenarios
+</code></pre>
 
                     </main>
 

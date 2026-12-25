@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -189,31 +189,36 @@
 faultline-rs --repo . --good v1.0 --bad main \
   --cmd "cargo test" --output-dir run-1
 
-# Second run (e.g., with more probes)
+# Second run (e.g., with a higher limit than the default of 64)
 faultline-rs --repo . --good v1.0 --bad main \
-  --cmd "cargo test" --max-probes 40 --output-dir run-2
+  --cmd "cargo test" --max-probes 128 --output-dir run-2
 </code></pre>
 <h2 id="step-2-compare-the-runs"><a class="header" href="#step-2-compare-the-runs">Step 2: Compare the runs</a></h2>
 <pre><code class="language-bash">faultline-rs diff-runs --left run-1 --right run-2
 </code></pre>
 <p>This produces a human-readable summary showing what changed between the two runs.</p>
 <h2 id="step-3-read-the-comparison-output"><a class="header" href="#step-3-read-the-comparison-output">Step 3: Read the comparison output</a></h2>
-<p>The comparison reports:</p>
+<p>The comparison reports these fields. The names are those in the JSON output; the
+text output uses shorter labels such as <code>outcome</code> and <code>window</code>.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Field</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>outcome_changed</code></td><td>Whether the outcome type changed (e.g., SuspectWindow → FirstBad)</td></tr>
-<tr><td><code>confidence_delta</code></td><td>Change in confidence score (positive = improved)</td></tr>
-<tr><td><code>window_width_delta</code></td><td>Change in suspect window width (negative = narrower, better)</td></tr>
-<tr><td><code>probes_reused</code></td><td>How many probe results were identical across both runs</td></tr>
+<tr><td><code>outcome_changed</code></td><td>Whether the outcome type (e.g., SuspectWindow → FirstBad) or its boundary commits changed</td></tr>
+<tr><td><code>confidence_delta</code></td><td>Change in confidence score (positive = improved). An <code>Inconclusive</code> outcome counts as 0</td></tr>
+<tr><td><code>window_width_delta</code></td><td>Change in suspect window width (negative = narrower, better). An <code>Inconclusive</code> outcome counts as the whole searched range</td></tr>
+<tr><td><code>probes_reused</code></td><td>How many commits have the same result class in both runs. It does not mean the second run used the first run’s cache</td></tr>
 <tr><td><code>suspect_paths_added</code></td><td>New paths in the suspect surface</td></tr>
 <tr><td><code>suspect_paths_removed</code></td><td>Paths no longer in the suspect surface</td></tr>
+<tr><td><code>ambiguity_reasons_added</code></td><td>Ambiguity reasons only in the second run</td></tr>
+<tr><td><code>ambiguity_reasons_removed</code></td><td>Ambiguity reasons only in the first run</td></tr>
 </tbody>
 </table>
 </div>
+<p>A change in confidence or ambiguity reasons alone does not set <code>outcome_changed</code>.
+A change in only the verification basis of a <code>FirstBad</code> result is not reported.</p>
 <h2 id="step-4-get-json-output"><a class="header" href="#step-4-get-json-output">Step 4: Get JSON output</a></h2>
 <p>For machine consumption, add <code>--json</code>:</p>
 <pre><code class="language-bash">faultline-rs diff-runs --left run-1 --right run-2 --json
@@ -222,7 +227,8 @@ faultline-rs --repo . --good v1.0 --bad main \
 <h2 id="tips"><a class="header" href="#tips">Tips</a></h2>
 <ul>
 <li>A self-comparison (same report twice) always yields zero diff: no outcome change, zero deltas, all probes reused.</li>
-<li><code>compare_runs</code> never fails — it always produces a result, even if the reports have different schema versions.</li>
+<li>Reports with different schema versions can be compared. The command fails with exit code <code>2</code> only if a report cannot be found or read.</li>
+<li>The exit code is <code>0</code> whether or not the runs differ. Use <code>--json</code> to act on the result in a script.</li>
 <li>Use run comparison in CI to detect when a code change affects regression investigation results.</li>
 </ul>
 

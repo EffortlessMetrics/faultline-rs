@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       environment_fingerprint:
-        description: Runner/toolchain identity used to validate supplied CI evidence
+        description: Runner/toolchain identity of this shadow job (the probe environment), not of the CI that produced supplied evidence
         required: true
         type: string
   workflow_dispatch:
@@ -34,13 +34,12 @@ on:
         required: true
         type: string
       environment_fingerprint:
-        description: Runner/toolchain identity used to validate supplied CI evidence
+        description: Runner/toolchain identity of this shadow job (the probe environment), not of the CI that produced supplied evidence
         required: true
         type: string
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: merge-queue-shadow-${{ github.repository }}-${{ inputs.queue_generation }}
@@ -55,7 +54,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Check out exact failed merge-group head
         uses: actions/checkout@v4

@@ -1,9 +1,12 @@
 # Build faultline-rs from source
 
-Use this path when the crates.io release is not yet available or you need the
-current repository changes.
+Use this path when you need repository changes that are not in a release. To
+install the released version instead, run
+`cargo install faultline-rs --version 0.1.0 --locked`.
 
-You need Git and Rust 1.93 or newer. See [rustup](https://rustup.rs/) if Rust is
+You need Git and Rust 1.93 or newer. Faultline itself needs Git 2.33 or newer to
+investigate a range. The queue commands need 2.38, and the full test suite needs
+2.40 because it covers the queue `rebase` strategy. See [rustup](https://rustup.rs/) if Rust is
 not installed.
 
 ## Build and start

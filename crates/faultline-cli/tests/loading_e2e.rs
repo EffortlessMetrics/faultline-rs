@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use tempfile::TempDir;
 
-use faultline_fixtures::{ensure, ensure_eq, require_ok};
+use faultline_fixtures::{ensure, ensure_eq, require_ok, require_some};
 
 /// Use the exact CLI executable Cargo built for this integration test.
 fn cli_binary() -> anyhow::Result<PathBuf> {
@@ -229,6 +229,87 @@ fn cli_reproduce_loads_from_analysis_json_only_directory() -> anyhow::Result<()>
         stdout.contains("commit") || stdout.contains("aaaa1111") || stdout.contains("bbbb2222"),
         "reproduce output should contain commit info.\nstdout:\n{stdout}"
     );
+    Ok(())
+}
+
+#[test]
+fn cli_reproduce_applies_redaction_policy_to_summary_and_script() -> anyhow::Result<()> {
+    // report.json in a run directory is unredacted, and the loader prefers it.
+    let capsule = |commit: &str, predicate: serde_json::Value| {
+        serde_json::json!({
+            "commit": commit,
+            "predicate": predicate,
+            "env": [["MODE", "env_secret"]],
+            "working_dir": "/tmp/repo",
+            "timeout_seconds": 30
+        })
+    };
+    let mut report: serde_json::Value = serde_json::from_str(&minimal_report_json())?;
+    let fields = require_some!(report.as_object_mut());
+    fields.insert(
+        "reproduction_capsules".into(),
+        serde_json::json!([
+            capsule(
+                "aaaa1111",
+                serde_json::json!({"Exec": {
+                    "kind": "Custom",
+                    "program": "curl",
+                    "args": ["-H", "Authorization: Bearer arg_secret"],
+                    "env": [],
+                    "timeout_seconds": 30
+                }})
+            ),
+            capsule(
+                "bbbb2222",
+                serde_json::json!({"Shell": {
+                    "kind": "Custom",
+                    "shell": "PowerShell",
+                    "script": "login password=script_secret",
+                    "env": [],
+                    "timeout_seconds": 30
+                }})
+            )
+        ]),
+    );
+    let dir = TempDir::new()?;
+    std::fs::write(dir.path().join("report.json"), report.to_string())?;
+    let run_dir = dir.path().display().to_string();
+    let secrets = ["env_secret", "arg_secret", "script_secret"];
+
+    // The generated script adds exit handling after the recorded predicate.
+    for (mode, predicate_end) in [
+        (None, "login password=[REDACTED]'"),
+        (
+            Some("--shell"),
+            "login password=[REDACTED]\nif (-not $?) { if ($LASTEXITCODE) ",
+        ),
+    ] {
+        let safe = Command::new(cli_binary()?)
+            .args(["reproduce", "--run-dir", &run_dir])
+            .args(mode)
+            .output()?;
+        ensure_eq!(safe.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&safe.stdout);
+        for secret in secrets {
+            ensure!(!stdout.contains(secret), "{secret} leaked:\n{stdout}");
+        }
+        ensure!(stdout.contains("Bearer [REDACTED]"), "{stdout}");
+        ensure!(
+            stdout.contains("powershell -Command '") && stdout.contains(predicate_end),
+            "{stdout}"
+        );
+
+        let raw = Command::new(cli_binary()?)
+            .args(["--unsafe-include-env", "--unsafe-include-output"])
+            .args(["reproduce", "--run-dir", &run_dir])
+            .args(mode)
+            .output()?;
+        ensure_eq!(raw.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&raw.stdout);
+        for secret in secrets {
+            ensure!(stdout.contains(secret), "{secret} missing:\n{stdout}");
+        }
+    }
     Ok(())
 }
 

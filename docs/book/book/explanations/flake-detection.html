@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -184,7 +184,7 @@
 <h3 id="flakepolicy"><a class="header" href="#flakepolicy">FlakePolicy</a></h3>
 <p>The operator controls flake detection through two parameters:</p>
 <ul>
-<li><strong><code>retries</code></strong> (default: 0) — How many additional probe attempts to make per commit. With <code>retries = 3</code>, each commit is probed up to 4 times.</li>
+<li><strong><code>retries</code></strong> (default: 0) — How many additional probe attempts to make per commit. With <code>retries = 3</code>, the predicate runs 4 times at each probed commit. The maximum is 10.</li>
 <li><strong><code>stability_threshold</code></strong> (default: 1.0) — The minimum proportion of the most-frequent result required to classify the commit as stable.</li>
 </ul>
 <p>When <code>retries = 0</code> (the default), no retry logic runs and no <code>FlakeSignal</code> is attached to observations. This preserves backward compatibility and avoids unnecessary overhead for reliable predicates.</p>
@@ -192,7 +192,7 @@
 <p>When retries are enabled, the app orchestrator runs this loop for each commit:</p>
 <ol>
 <li>Probe the commit (initial attempt)</li>
-<li>If <code>retries &gt; 0</code>, probe again up to <code>retries</code> additional times</li>
+<li>If <code>retries &gt; 0</code>, probe again <code>retries</code> more times, each in a fresh checkout</li>
 <li>Collect all results into a set of <code>ObservationClass</code> values</li>
 <li>Compute the <code>FlakeSignal</code> from the result set</li>
 </ol>
@@ -203,7 +203,7 @@
     pass_count: 3,       // how many times the predicate passed
     fail_count: 1,       // how many times it failed
     skip_count: 0,       // how many times it returned exit 125
-    indeterminate_count: 0,  // how many times it timed out
+    indeterminate_count: 0,  // how many times it timed out or was killed by a signal
     is_stable: true,     // whether the result meets the threshold
 }
 </code></pre>
@@ -213,15 +213,15 @@
 </code></pre>
 <p>The counts always sum to <code>total_runs</code>.</p>
 <h3 id="majority-vote-classification"><a class="header" href="#majority-vote-classification">Majority vote classification</a></h3>
-<p>The final <code>ObservationClass</code> for the commit is the most-frequent result. In the example above, <code>Pass</code> (3 out of 4) wins. This filtered result is what the localization engine uses for binary narrowing.</p>
+<p>The final <code>ObservationClass</code> for the commit is the most-frequent result. A tie is resolved in the order <code>Fail</code>, <code>Pass</code>, <code>Skip</code>, <code>Indeterminate</code>. In the example above, <code>Pass</code> (3 out of 4) wins. This filtered result is what the localization engine uses for binary narrowing, whether or not it is stable. The exit code, output, and timeout flag in the report come from one attempt with that result.</p>
 <h2 id="confidence-degradation"><a class="header" href="#confidence-degradation">Confidence degradation</a></h2>
 <p>Unstable observations (where <code>is_stable == false</code>) degrade the overall confidence score. This is a deliberate design choice: faultline never hides uncertainty.</p>
-<p>If a session reaches a <code>FirstBad</code> or <code>SuspectWindow</code> outcome but one or more observations have <code>is_stable == false</code>, the confidence score is strictly lower than it would be if all observations were stable. This signals to the operator that some probe results were unreliable and the conclusion should be treated with appropriate caution.</p>
+<p>If one or more observations have <code>is_stable == false</code>, <code>FirstBad</code> confidence drops from high (95) to medium (65), and <code>SuspectWindow</code> confidence drops from medium (65) to low (25). A window with non-monotonic evidence is already low and stays at 25. An <code>Inconclusive</code> outcome has no confidence score. This signals to the operator that some probe results were unreliable and the conclusion should be treated with appropriate caution.</p>
 <h2 id="interaction-with-the-localization-engine"><a class="header" href="#interaction-with-the-localization-engine">Interaction with the localization engine</a></h2>
 <p>The localization engine (<code>LocalizationSession</code>) receives observations with their <code>FlakeSignal</code> attached. It uses the majority-vote classification for binary narrowing but records the full signal for reporting. The engine’s confidence scoring accounts for instability:</p>
 <ul>
 <li>All observations stable → normal confidence rules apply</li>
-<li>Any observation unstable → confidence is reduced</li>
+<li>Any observation unstable → confidence is reduced by one level, down to low</li>
 </ul>
 <p>This means flake-aware probing improves accuracy (by filtering noise through retries) while maintaining honesty (by degrading confidence when results are ambiguous).</p>
 <h2 id="when-to-use-flake-detection"><a class="header" href="#when-to-use-flake-detection">When to use flake detection</a></h2>
@@ -232,13 +232,14 @@
 </thead>
 <tbody>
 <tr><td>Reliable predicate, consistent results</td><td>Leave defaults (<code>--retries 0</code>)</td></tr>
-<tr><td>Occasional flakes, mostly consistent</td><td><code>--retries 2 --stability-threshold 0.75</code></td></tr>
+<tr><td>Occasional flakes, mostly consistent</td><td><code>--retries 3 --stability-threshold 0.75</code> (3 of 4 results must match)</td></tr>
 <tr><td>Highly flaky predicate</td><td><code>--retries 4 --stability-threshold 0.5</code></td></tr>
 <tr><td>Previous run showed NonMonotonicEvidence</td><td>Enable retries and re-run</td></tr>
 </tbody>
 </table>
 </div>
 <p>Higher retry counts increase accuracy but also increase total execution time proportionally. Choose the minimum retries needed to get stable results.</p>
+<p>Retries do not apply to merge-queue diagnosis. <code>queue diagnose</code> runs each check once per queue state and rejects a manifest whose retry count is not 0.</p>
 
                     </main>
 

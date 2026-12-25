@@ -177,13 +177,14 @@ impl ReportRenderer {
                     String::new()
                 };
                 format!(
-                    "<tr class=\"{}\"><td><code>{}</code></td><td>{:?}{}</td><td>{}</td><td>{:?}</td><td>{}</td></tr>",
+                    "<tr class=\"{}\"><td><code>{}</code></td><td>{:?}{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                     row_class,
                     escape_html(&obs.commit.0),
                     obs.class,
                     signal_badge,
                     escape_html(&obs.kind.to_string()),
-                    obs.exit_code,
+                    obs.exit_code
+                        .map_or_else(|| "—".to_string(), |code| code.to_string()),
                     obs.duration_ms,
                 )
             })
@@ -278,35 +279,31 @@ impl ReportRenderer {
             String::new()
         };
 
-        // Task 11.9: Log file links for truncated output
-        let log_links = sorted_observations
+        // Task 11.9: Name the streams truncated at capture. No file is linked:
+        // the report directory holds no probe logs, and the run store keeps
+        // only the same truncated text.
+        let truncated_streams = sorted_observations
             .iter()
-            .filter(|obs| {
-                obs.stdout.ends_with("[truncated]") || obs.stderr.ends_with("[truncated]")
-            })
-            .map(|obs| {
-                let sha = escape_html(&obs.commit.0);
-                let mut links = Vec::new();
-                if obs.stdout.ends_with("[truncated]") {
-                    links.push(format!(
-                        "<a href=\"logs/{}_stdout.log\">stdout</a>",
+            .filter_map(|obs| {
+                let streams = [("stdout", &obs.stdout), ("stderr", &obs.stderr)]
+                    .into_iter()
+                    .filter(|(_, output)| output.ends_with("[truncated]"))
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>();
+                (!streams.is_empty()).then(|| {
+                    format!(
+                        "<li><code>{}</code>: {} truncated at the capture limit</li>",
                         escape_html(&obs.commit.0),
-                    ));
-                }
-                if obs.stderr.ends_with("[truncated]") {
-                    links.push(format!(
-                        "<a href=\"logs/{}_stderr.log\">stderr</a>",
-                        escape_html(&obs.commit.0),
-                    ));
-                }
-                format!("<li><code>{}</code>: {}</li>", sha, links.join(", "))
+                        streams.join(", "),
+                    )
+                })
             })
             .collect::<Vec<_>>();
 
-        let log_section = if !log_links.is_empty() {
+        let truncated_section = if !truncated_streams.is_empty() {
             format!(
-                "\n  <h2>Probe logs</h2>\n  <ul>{}</ul>",
-                log_links.join("\n"),
+                "\n  <h2>Truncated probe output</h2>\n  <ul>{}</ul>",
+                truncated_streams.join("\n"),
             )
         } else {
             String::new()
@@ -375,15 +372,16 @@ impl ReportRenderer {
             execution_surfaces_html,
             changed_paths,
             suspect_surface_html,
-            log_section,
+            truncated_section,
         )
     }
 }
 
 /// Render a Markdown dossier from an analysis report.
-/// Applies `redact_report()` under `policy` before rendering, so the emitted
-/// markdown never contains env values or known secret patterns. Never fails —
-/// returns placeholder text for missing/empty fields.
+/// Applies `redact_report()` under `policy` before rendering, so under
+/// `RedactionPolicy::default_safe()` the emitted markdown never contains env
+/// values or known secret patterns. Never fails — returns placeholder text for
+/// missing/empty fields.
 pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> String {
     let report = redact_report(report, policy);
     let report = &report;
@@ -435,18 +433,19 @@ pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> Str
     md.push_str(&format!("- Good: `{}`\n", report.request.good.0));
     md.push_str(&format!("- Bad: `{}`\n", report.request.bad.0));
     md.push_str(&format!(
-        "- Window width: {} revisions\n\n",
+        "- Search range: {} revisions (including the good commit)\n\n",
         report.sequence.revisions.len()
     ));
 
-    // Ranked suspect surface (top 10)
+    // Ranked suspect surface (top entries)
+    const SUSPECT_LIMIT: usize = 10;
     md.push_str("## Suspect Surface\n\n");
     if report.suspect_surface.is_empty() {
         md.push_str("No suspect surface available.\n\n");
     } else {
         md.push_str("| Score | Path | Kind | Status | Owner |\n");
         md.push_str("|-------|------|------|--------|-------|\n");
-        for entry in report.suspect_surface.iter().take(10) {
+        for entry in report.suspect_surface.iter().take(SUSPECT_LIMIT) {
             let exec_marker = if entry.is_execution_surface {
                 " ⚡"
             } else {
@@ -464,6 +463,12 @@ pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> Str
             ));
         }
         md.push('\n');
+        if report.suspect_surface.len() > SUSPECT_LIMIT {
+            md.push_str(&format!(
+                "Showing {SUSPECT_LIMIT} of {} entries; see `analysis.json` for the full list.\n\n",
+                report.suspect_surface.len()
+            ));
+        }
     }
 
     // Observation timeline
@@ -506,7 +511,7 @@ pub fn render_markdown(report: &AnalysisReport, policy: &RedactionPolicy) -> Str
         if let Some(capsule) = boundary_capsule {
             md.push_str(&format!(
                 "```sh\n{}\n```\n\n",
-                capsule.to_shell_script().trim()
+                capsule.to_shell_script_with_policy(policy).trim()
             ));
         }
     }
@@ -1207,45 +1212,114 @@ mod tests {
         );
     }
 
-    // --- Task 11.9: Log file links tests ---
+    // --- Task 11.9: Truncated output tests ---
 
-    // Req 8.12: Truncated stdout renders log file link
+    // Req 8.12: Truncated stdout is reported without a dangling log link
     #[test]
-    fn html_renders_log_links_for_truncated_output() {
+    fn html_reports_truncated_stdout_without_log_link() {
         let renderer = ReportRenderer::new("/tmp/unused");
         let mut report = sample_report();
         report.observations[0].stdout = "some output[truncated]".into();
         let html = renderer.render_html(&report);
-        assert!(html.contains("Probe logs"), "must have probe logs section");
+        assert!(html.contains("<h2>Truncated probe output</h2>"));
         assert!(
-            html.contains("logs/aaa111_stdout.log"),
-            "must link to stdout log"
+            html.contains("<li><code>aaa111</code>: stdout truncated at the capture limit</li>"),
+            "must name the truncated stream"
+        );
+        assert!(
+            !html.contains("href="),
+            "no probe log exists in the report directory, so nothing may link to one"
         );
     }
 
-    // Req 8.12: Truncated stderr renders log file link
+    // Req 8.12: Truncated stderr is reported without a dangling log link
     #[test]
-    fn html_renders_log_links_for_truncated_stderr() {
+    fn html_reports_truncated_stderr_without_log_link() {
         let renderer = ReportRenderer::new("/tmp/unused");
         let mut report = sample_report();
+        report.observations[1].stdout = "some output[truncated]".into();
         report.observations[1].stderr = "error output[truncated]".into();
         let html = renderer.render_html(&report);
-        assert!(html.contains("Probe logs"), "must have probe logs section");
+        assert!(html.contains("<h2>Truncated probe output</h2>"));
         assert!(
-            html.contains("logs/bbb222_stderr.log"),
-            "must link to stderr log"
+            html.contains(
+                "<li><code>bbb222</code>: stdout, stderr truncated at the capture limit</li>"
+            ),
+            "must name both truncated streams"
+        );
+        assert!(
+            !html.contains("href="),
+            "no probe log exists in the report directory, so nothing may link to one"
         );
     }
 
-    // Req 8.12: No log section when no truncated output
+    // Req 8.12: No truncation section when no truncated output
     #[test]
     fn html_no_log_section_when_no_truncation() {
         let renderer = ReportRenderer::new("/tmp/unused");
         let report = sample_report();
         let html = renderer.render_html(&report);
         assert!(
-            !html.contains("Probe logs"),
-            "must not have probe logs section when no truncation"
+            !html.contains("Truncated probe output"),
+            "must not have a truncation section when no truncation"
+        );
+    }
+
+    // The Exit column shows the bare code, and a dash when there is none
+    #[test]
+    fn html_exit_column_has_no_debug_syntax() {
+        let renderer = ReportRenderer::new("/tmp/unused");
+        let mut report = sample_report();
+        report.observations[0].exit_code = Some(101);
+        report.observations[1].exit_code = None;
+        let html = renderer.render_html(&report);
+        assert!(html.contains("<td>101</td><td>120</td>"));
+        assert!(html.contains("<td>—</td><td>95</td>"));
+        assert!(!html.contains("Some("));
+        assert!(!html.contains("<td>None</td>"));
+    }
+
+    // The sequence holds the whole searched range, not the narrowed window
+    #[test]
+    fn markdown_labels_sequence_length_as_search_range() {
+        let mut report = sample_report();
+        report.sequence.revisions = (0..501)
+            .map(|index| CommitId(format!("commit-{index}")))
+            .collect();
+        let md = render_markdown(&report, &RedactionPolicy::default_safe());
+        assert!(md.contains("- Search range: 501 revisions (including the good commit)\n"));
+        assert!(!md.contains("Window width"));
+    }
+
+    // A capped suspect table says how many entries it leaves out
+    #[test]
+    fn markdown_discloses_capped_suspect_surface() {
+        let entries = |count: usize| {
+            (0..count)
+                .map(|index| SuspectEntry {
+                    path: format!("src/file_{index:02}.rs"),
+                    priority_score: 150,
+                    surface_kind: "source".into(),
+                    change_status: ChangeStatus::Modified,
+                    is_execution_surface: false,
+                    owner_hint: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut report = sample_report();
+
+        report.suspect_surface = entries(10);
+        let complete = render_markdown(&report, &RedactionPolicy::default_safe());
+        assert!(complete.contains("src/file_09.rs"));
+        assert!(!complete.contains("Showing 10 of"));
+
+        report.suspect_surface = entries(11);
+        let capped = render_markdown(&report, &RedactionPolicy::default_safe());
+        assert!(!capped.contains("src/file_10.rs"));
+        assert!(
+            capped.contains(
+                "\n\nShowing 10 of 11 entries; see `analysis.json` for the full list.\n\n"
+            )
         );
     }
 
@@ -2482,6 +2556,16 @@ mod tests {
                         sentinel
                     );
                 }
+
+                let markdown = render_markdown(&report, &RedactionPolicy::none());
+                prop_assert!(
+                    report.reproduction_capsules.iter().any(|capsule| markdown.contains(
+                        capsule
+                            .to_shell_script_with_policy(&RedactionPolicy::none())
+                            .trim()
+                    )),
+                    "With RedactionPolicy::none(), the dossier script must keep raw env values"
+                );
             }
         }
     }

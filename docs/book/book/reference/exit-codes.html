@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -183,11 +183,46 @@
 <tr><th>Exit code</th><th>Operator code</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>0</code></td><td><code>Success</code></td><td><code>FirstBad</code> — exact regression commit identified</td></tr>
+<tr><td><code>0</code></td><td><code>Success</code></td><td><code>FirstBad</code> — the last passing and first failing commits are adjacent</td></tr>
 <tr><td><code>1</code></td><td><code>SuspectWindow</code></td><td><code>SuspectWindow</code> — regression narrowed to a range with ambiguity</td></tr>
-<tr><td><code>2</code></td><td><code>ExecutionError</code></td><td>Runtime error (I/O failure, Git error, etc.)</td></tr>
+<tr><td><code>2</code></td><td><code>ExecutionError</code></td><td>Runtime error: I/O failure, Git error (including a revision Git cannot resolve), a predicate that cannot be started, or a run locked by another process</td></tr>
 <tr><td><code>3</code></td><td><code>Inconclusive</code></td><td><code>Inconclusive</code> — insufficient evidence to narrow the window</td></tr>
-<tr><td><code>4</code></td><td><code>InvalidInput</code></td><td>Invalid input (bad flags, invalid boundaries, etc.)</td></tr>
+<tr><td><code>4</code></td><td><code>InvalidInput</code></td><td>Invalid input: bad flags, a good commit that does not pass, a bad commit that does not fail, or a history range that is not a single line of commits</td></tr>
+<tr><td><code>128</code> + signal</td><td>—</td><td>Interrupted run on Linux: <code>130</code> for SIGINT, <code>143</code> for SIGTERM, <code>129</code> for SIGHUP</td></tr>
+</tbody>
+</table>
+</div>
+<p>On Linux, when standard input is not a terminal, faultline handles SIGINT,
+SIGTERM and SIGHUP itself: it stops the running predicate’s process group, writes
+no result artifact, and exits with 128 plus the signal number. Results already
+recorded are kept, so repeating the command resumes the run. Under <code>nohup</code>, SIGHUP
+stays ignored and the run continues. With terminal input, and on other
+platforms, the default signal behavior applies.</p>
+<p>A run that ends with code <code>2</code> or <code>4</code> or with a signal also writes no report.</p>
+<h2 id="subcommand-exit-codes"><a class="header" href="#subcommand-exit-codes">Subcommand exit codes</a></h2>
+<p><code>reproduce</code>, <code>diff-runs</code>, <code>export-markdown</code>, <code>inspect-run</code>, and <code>bundle</code> exit <code>0</code>
+when they complete, whatever outcome the report contains, and <code>4</code> for invalid
+arguments or an ambiguous <code>reproduce --commit</code> abbreviation. Except for
+<code>inspect-run</code>, they exit <code>2</code> when the report cannot be found or read, or when
+<code>reproduce</code> finds no matching commit.</p>
+<p><code>inspect-run</code> exits <code>2</code> when the path does not exist or is not a directory. If
+<code>report.json</code> is missing or cannot be parsed, it still exits <code>0</code>. A script should
+use <code>--json</code> and check that <code>report_summary</code> is not null;
+<code>report_parse_error</code> holds the message when <code>report.json</code> could not be read or
+parsed.</p>
+<p><code>queue diagnose</code> and <code>queue verify</code> use the same numbers with these meanings:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Exit code</th><th><code>queue diagnose</code></th><th><code>queue verify</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>0</code></td><td>A recovery plan was proposed and the rebuilt queue passed</td><td>The plan was verified</td></tr>
+<tr><td><code>1</code></td><td>Recovery was refused, failed, or the evidence is stale</td><td>Verification failed or the evidence is stale</td></tr>
+<tr><td><code>2</code></td><td>Execution error</td><td>Execution error, including an exhausted probe budget</td></tr>
+<tr><td><code>3</code></td><td>No action needed, or the diagnosis is inconclusive</td><td>Not used</td></tr>
+<tr><td><code>4</code></td><td>Invalid manifest or arguments</td><td>Invalid manifest, plan, or arguments</td></tr>
+<tr><td><code>128</code> + signal</td><td>Interrupted, as above</td><td>Interrupted, as above</td></tr>
 </tbody>
 </table>
 </div>
@@ -195,11 +230,12 @@
 <p>You can use exit codes to drive CI behavior:</p>
 <pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test"
 case $? in
-  0) echo "Exact regression commit found" ;;
+  0) echo "First bad commit found" ;;
   1) echo "Suspect window identified — manual review needed" ;;
   2) echo "Execution error — check logs" ;;
   3) echo "Inconclusive — increase --max-probes or improve predicate" ;;
-  4) echo "Invalid input — check arguments" ;;
+  4) echo "Invalid input — check arguments and boundary commits" ;;
+  129|130|143) echo "Interrupted" ;;
 esac
 </code></pre>
 <h2 id="predicate-exit-codes"><a class="header" href="#predicate-exit-codes">Predicate exit codes</a></h2>
@@ -214,6 +250,7 @@ esac
 <tr><td><code>125</code></td><td>Skip</td><td>Revision is untestable</td></tr>
 <tr><td>Non-zero (not 125)</td><td>Fail</td><td>Revision exhibits the regression</td></tr>
 <tr><td>Timeout</td><td>Indeterminate</td><td>Predicate did not complete in time</td></tr>
+<tr><td>None (killed by a signal)</td><td>Indeterminate</td><td>Predicate ended without an exit code</td></tr>
 </tbody>
 </table>
 </div>

@@ -79,7 +79,7 @@ Add the regression test to the [Scenario Atlas](../scenarios/scenario_index.md).
 ## Step 5: Verify and Submit
 
 1. Run `cargo test -p <crate>` to confirm the fix.
-2. Run `cargo xtask ci-fast` for the full suite.
+2. Run `cargo xtask ci-fast` for the workspace and `cargo xtask check-scenarios` for the atlas entry.
 3. If golden snapshots changed, run `cargo insta review`.
 4. Submit the PR with the fix, the regression test, and the scenario atlas entry.
 

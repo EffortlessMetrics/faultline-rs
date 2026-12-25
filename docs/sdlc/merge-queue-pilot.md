@@ -13,14 +13,20 @@ merges commits.
 | Read-only GitHub adapter | `tools/merge_queue/github_adapter.py` | Builds versioned queue manifests from merge-group incidents/events, resolves ordered PR head identities through read-only GET requests when needed, optionally collects completed check-run evidence with full identity binding, and runs bounded shadow investigations. |
 | Reference shadow workflow | `.github/workflows/merge-queue-shadow.yml` | Callable/manual workflow in shadow mode with read-only permissions, exact-head checkout, concurrency cancellation by queue generation, cache-backed deduplication state, timeout, and artifact upload. |
 | External CLI | `faultline-rs queue diagnose` / `queue verify` | Runs diagnosis/recovery-plan verification and emits versioned JSON contracts. Queue mutation authority remains outside Faultline. |
-| Qualified fixtures | `faultline-qual/tests/queue_recovery.rs`, `queue_contract.rs`, `faultline-rs/tests/queue_cli.rs` | Automated live-predicate qualification; not production measurements. |
+| Qualified fixtures | `crates/faultline-qual/tests/queue_recovery.rs`, `queue_contract.rs`, `queue_honesty.rs`; `crates/faultline-cli/tests/queue_cli.rs` | Automated qualification over real Git states; not production measurements. |
 
 The adapter makes only read-only GitHub GET requests. The reference workflow
-declares `contents: read` and `actions: read` and never receives a merge-queue
+declares only `contents: read` and never receives a merge-queue
 mutation token. Before invoking Faultline, the adapter removes GitHub/Actions
-token variables and credential-like environment variables from the probe
-environment, so investigated code does not inherit queue-management
-credentials. In production, run the job on an isolated/ephemeral runner (or
+token variables, the variable named by `--github-token-env`, and
+credential-like environment variables (including `*_API_KEY`, `*_ACCESS_KEY*`,
+and `*_PAT`) from the probe environment, so investigated code does not inherit
+queue-management credentials. A predicate that needs such a variable will not
+receive it. Removing variables does not isolate processes: code running as the
+same user may still be able to inspect the adapter process. When a token is
+needed to resolve PRs or collect evidence, run `manifest` with the token first,
+then run `shadow` on the resulting manifest in a step that has no token. In
+production, run the job on an isolated/ephemeral runner (or
 container) without queue write credentials; the workflow is a reference
 starting point, not a substitute for runner isolation policy.
 
@@ -37,6 +43,9 @@ starting point, not a substitute for runner isolation policy.
   without invoking Faultline again. An exclusive lock prevents concurrent
   duplicate investigations; stale locks expire after the configured TTL.
   `--force` deliberately re-runs.
+- **Launch failures are explicit**: if the Faultline executable cannot be
+  started, the adapter replaces the output artifact with status `launch_error`
+  and exits `2`. A failed GitHub request exits `4` without an artifact.
 - **Cancellable**: workflow concurrency is grouped by repository and queue
   generation with `cancel-in-progress: true`; the adapter traps termination
   signals, kills the child tree, writes a cancelled artifact, and exits.
@@ -57,22 +66,63 @@ merge-queue job after capturing the exact merge-group head, base, ordered PR
 head entries, check specification, and reproduction command (for example as a
 small incident JSON artifact or inline input). The caller supplies a
 `queue_generation` value derived from the live queue composition and an
-`environment_fingerprint` describing the runner/toolchain that produced any
-supplied CI observations.
+`environment_fingerprint` describing the runner/toolchain of the shadow job
+itself, where Faultline runs its probes. As shipped that is `ubuntu-latest` with
+the stable Rust toolchain and Python 3.11, whatever the required CI ran on.
+
+Each supplied observation in the incident carries its own
+`environment_fingerprint`, which must describe the CI runner that produced it.
+Faultline reuses an observation only when the two are equal and otherwise
+rejects it and probes the state itself. Do not copy the CI runner's fingerprint
+into the workflow input: the values would then match even though the environments
+differ, and Faultline could not detect it.
+
+As shipped, the workflow builds the CLI and runs the adapter from the
+checked-out merge-group head, so it only diagnoses merge groups of
+`faultline-rs` itself and cannot be called from another repository:
 
 ```yaml
-# In the caller's merge_group workflow, after the required check fails:
-uses: EffortlessMetrics/faultline-rs/.github/workflows/merge-queue-shadow.yml@<reviewed-ref>
+# In faultline-rs's own merge_group workflow, after the required check fails:
+uses: ./.github/workflows/merge-queue-shadow.yml
 with:
   incident_json: ${{ needs.capture-incident.outputs.incident_json }}
   head_sha: ${{ github.event.merge_group.head_sha }}
   queue_generation: ${{ needs.capture-incident.outputs.queue_generation }}
-  environment_fingerprint: ${{ needs.capture-incident.outputs.environment_fingerprint }}
+  # The shadow job's environment, not that of the CI job that failed.
+  environment_fingerprint: github-ubuntu-latest-rust-stable-python3.11
 ```
+
+To use it in another repository, copy the workflow and adapt it:
+
+- replace the build step with `cargo install faultline-rs --version 0.1.0 --locked`
+  and pass `--faultline faultline-rs`;
+- after the clean-tree check, check out `EffortlessMetrics/faultline-rs` at a
+  pinned, reviewed commit into a subdirectory, and run
+  `tools/merge_queue/github_adapter.py` from there. Set
+  `persist-credentials: false` on this checkout as well as on the first one:
+  `actions/checkout` otherwise leaves the job token on disk, where the
+  investigated code can read it.
+
+The base and every entry head must exist as Git objects in the checkout. The
+workflow fetches branches and tags only, so for a squash or rebase queue the
+head of a fork PR, or of a deleted branch, is absent. Faultline then stops with a
+Git error (exit `2`): "cannot merge" with the head commit and the entry for a
+squash queue, or "no common history" with the base and head commits for a rebase
+queue. It writes no report, so the shadow artifact has status `report_missing`
+and carries the error in `stderr_tail`. A PR that "cannot be integrated onto
+queue state" is different: that message always means a real merge conflict.
+Fetch absent heads first, for example with
+`git fetch origin refs/pull/<number>/head`; private repositories need a
+credential for that fetch, which must not remain on disk when the diagnosis
+starts.
 
 An incident JSON can be a full `schema_version: 0.1.0` queue manifest or an
 incident payload accepted by `tools/merge_queue/github_adapter.py`, such as the
 checked-in replay incidents under `docs/examples/merge-queue-cargo-allow-*.json`.
+A raw `merge_group` event is also accepted together with `--checks`. Its queue
+branch names only one PR, so a group with several PRs also needs `--queue-prs`
+or explicit entries. `--repository`, `--queue-prs`, and `--collect-observations`
+are rejected for a full manifest, which already fixes those values.
 The adapter validates the manifest before running and can also be used locally:
 
 ```bash
@@ -91,6 +141,16 @@ python3 tools/merge_queue/github_adapter.py shadow \
   --timeout-seconds 600 \
   --output shadow-report.json
 ```
+
+`--collect-observations` reuses completed GitHub check runs. It requires an
+explicit `--environment-fingerprint`, and collected runs are stamped with that
+value: the caller asserts that the CI runner and the local probe environment are
+equivalent, and Faultline cannot detect a wrong assertion. When they differ,
+omit the flag, or use `--supplied-observations` with the true CI fingerprint so
+that Faultline rejects the mismatch. Only `success` and `failure` conclusions
+are collected; timed-out, cancelled, and other inconclusive runs are ignored,
+and so is a check whose completed runs disagree at one commit. Faultline probes
+those states itself.
 
 The workflow uploads `merge-queue-shadow-report.json`. A later, explicitly
 authorized production phase may consume a `Recovered` outcome and a
@@ -118,8 +178,8 @@ alongside them as
 
 Replay environment: WSL2 Ubuntu 24.04.3, x86_64, Python 3.12.3, Linux native
 filesystem copy of the cloned repository, local debug build of `faultline-rs`
-`0.1.0`. Wall-clock times include Git worktree/materialization and are local
-measurements, not production CI timings. Probe duration is summed raw predicate
+`0.1.0` made before the release. Wall-clock times include Git
+worktree/materialization and are local measurements, not production CI timings. Probe duration is summed raw predicate
 time; queue reconstruction and checkouts are reported separately.
 
 ### Case 1 — persistent regression in PR #4784 (run 43440661101)

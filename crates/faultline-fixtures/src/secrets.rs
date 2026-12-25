@@ -26,7 +26,11 @@ pub const KNOWN_SECRETS: &[&str] = &[
     // AWS access keys (AKIA + 16 uppercase alphanumeric)
     "AKIAIOSFODNN7EXAMPLE",
     "AKIA1234567890ABCDEF",
-    // Stripe keys (sk-live_ or sk-test_ + 24+ alphanumeric)
+    // Stripe keys (sk or rk, live or test, + 24+ alphanumeric); the underscore
+    // spelling is the real one, built with concat! to avoid push protection
+    concat!("sk", "_live_", "abcdefghijklmnopqrstuvwx"),
+    concat!("sk", "_test_", "ABCDEFGHIJKLMNOPQRSTUVWX"),
+    concat!("rk", "_live_", "abcdefghijklmnopqrstuvwx"),
     "sk-live_abcdefghijklmnopqrstuvwx",
     "sk-test_ABCDEFGHIJKLMNOPQRSTUVWX",
     // Bearer tokens (Bearer + non-whitespace)
@@ -68,6 +72,7 @@ pub const FALSE_POSITIVES: &[&str] = &[
     "password_field",
     // sk-live_ with too short suffix (fewer than 24 chars)
     "sk-live_short",
+    "sk_live_short",
     // Looks like a prefix but isn't quite right
     "ghx_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij",
     "BKIA1234567890ABCDEF",

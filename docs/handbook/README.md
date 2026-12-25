@@ -36,7 +36,7 @@ This handbook is the entry point for understanding the faultline repository's ar
 
 ## Architecture at a Glance
 
-faultline follows a hexagonal (ports-and-adapters) architecture with two pure domains, four port traits, five infrastructure adapters, one application orchestrator, and one CLI entry point. See the [Crate Map](../crate-map.md) for the full dependency graph.
+faultline follows a hexagonal (ports-and-adapters) architecture with four pure domain crates, five port traits, six infrastructure adapters, one application orchestrator, one merge-queue controller, and one CLI entry point. See the [Crate Map](../crate-map.md) for the full dependency graph.
 
 The key architectural invariant is **Truth Core / Translation Edge**: domain logic lives in pure crates with no I/O, and all infrastructure concerns are pushed to adapter crates behind port traits. This is documented in [ADR-0001](../adr/0001-hexagonal-architecture.md) and the [Pattern Catalog](../patterns/catalog.md).
 
@@ -45,7 +45,7 @@ The key architectural invariant is **Truth Core / Translation Edge**: domain log
 The [Verification Matrix](../verification-matrix.md) assigns verification techniques by crate tier:
 
 - **Domain crates** → property tests (100 cases per property) + unit tests
-- **Adapter crates** → BDD scenarios + property tests + golden tests
+- **Adapter crates** → BDD scenarios + property tests (plus golden tests for the renderer)
 - **App crate** → integration scenarios + mutation testing
 - **CLI crate** → smoke tests + golden tests + property tests
 

@@ -12,7 +12,7 @@ Requirement numbers are scoped to their section: each section maps a different r
 |-------------|----------------|--------------|-----------------|-----------------|
 | 2.3 Exit code 0 → Pass | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
 | 2.4 Exit code 125 → Skip | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
-| 2.5 Non-zero exit → Fail | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
+| 2.5 Any other non-zero exit → Fail | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
 | 2.6 Timeout → Indeterminate | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
 | 2.7 Observation structural completeness | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_observation_structural_completeness` | `arb_commit_id() × arb_probe_kind()` | — |
 | 3.1 Binary narrowing selects valid midpoint | [ADR-0001](../adr/0001-hexagonal-architecture.md) | `prop_binary_narrowing_selects_valid_midpoint` | `n in 3..=50` | — |
@@ -24,6 +24,7 @@ Requirement numbers are scoped to their section: each section maps a different r
 | 3.7 Missing Fail boundary → Inconclusive | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_only_pass_yields_inconclusive_missing_fail_boundary`, `missing_fail_boundary_yields_inconclusive` | `n in 3..=15`, `make_seq` | — |
 | 3.8 Probe count respects max_probes | [ADR-0001](../adr/0001-hexagonal-architecture.md) | `prop_probe_count_respects_max_probes` | `max_probes in 1..=10`, mock ports | — |
 | 3.9 FirstBad requires direct evidence | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_first_bad_requires_direct_evidence` | `n in 2..=20`, `i_frac` | — |
+| 10.1–10.5 Boundary validation | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_good_boundary_fail_yields_invalid_boundary`, `prop_bad_boundary_pass_yields_invalid_boundary` | `n in 3..=20`, mock ports | — |
 
 ## Surface Analysis Requirements
 
@@ -84,7 +85,6 @@ Requirement numbers are scoped to their section: each section maps a different r
 | Req 10.4 Scaffold scenario generation | [Pattern: Delegation-Safe Crate Seam](../patterns/catalog.md#10-delegation-safe-crate-seam) | `prop_scaffold_scenario_creates_stub_and_index` | `arb scenario name` | test stub, index entry |
 | Req 10.5 Scaffold doc generation | [Pattern: Delegation-Safe Crate Seam](../patterns/catalog.md#10-delegation-safe-crate-seam) | `prop_scaffold_doc_creates_file_and_summary_entry` | `arb section` | doc file, SUMMARY entry |
 | Req 10.6 Scaffold input validation | [Pattern: Delegation-Safe Crate Seam](../patterns/catalog.md#10-delegation-safe-crate-seam) | `prop_scaffold_rejects_invalid_crate_names`, `prop_scaffold_rejects_invalid_doc_sections` | Invalid name patterns | — |
-| Req 10.1–10.5 Boundary validation | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_good_boundary_fail_yields_invalid_boundary`, `prop_bad_boundary_pass_yields_invalid_boundary` | `n in 3..=20`, mock ports | — |
 
 ## Hardening Requirements
 

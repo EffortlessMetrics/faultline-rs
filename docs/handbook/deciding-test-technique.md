@@ -32,12 +32,12 @@ Is the code in a mutation-targeted crate?
 
 **Use when:** You can state a universal rule that holds for *all* valid inputs.
 
-**Sweet spot:** Pure domain logic in `faultline-types`, `faultline-localization`, `faultline-surface`, `faultline-codes`.
+**Sweet spot:** Pure domain logic in `faultline-types`, `faultline-localization`, `faultline-surface`.
 
 **Examples from faultline:**
 - `prop_binary_narrowing_selects_valid_midpoint` — for any revision sequence, the midpoint is always within bounds
-- `prop_suspect_surface_sorted_deterministic` (P43) — for any set of path changes, ranking is sorted and identical across calls
-- `prop_compare_runs_is_total` (P53) — for any two reports, `compare_runs` never panics
+- `prop_suspect_ranking_sorted_and_deterministic` — for any set of path changes, ranking is sorted and identical across calls
+- `prop_compare_runs_is_total` — for any two reports, `compare_runs` never panics
 
 **Configuration:** Minimum 100 cases. Use `ProptestConfig { cases: 100, .. ProptestConfig::default() }`.
 
@@ -50,9 +50,9 @@ Is the code in a mutation-targeted crate?
 **Sweet spot:** Error handling paths, boundary values, specific input/output pairs, adapter logic with mocked or in-memory dependencies.
 
 **Examples from faultline:**
-- `test_empty_input_returns_empty_surface` — edge case for empty path list
-- `test_shell_script_escaping` — specific escaping behavior for `ReproductionCapsule`
-- `test_codeowners_malformed_file` — error handling for bad CODEOWNERS content
+- `rank_suspect_surface_empty_input` — edge case for empty path list
+- `to_shell_script_escapes_single_quotes` — specific escaping behavior for `ReproductionCapsule`
+- `codeowners_parse_malformed_line_skipped` — error handling for bad CODEOWNERS content
 
 **When NOT to use:** When you find yourself writing many similar tests that differ only in input values — that's a sign you want a property test instead.
 
@@ -60,7 +60,7 @@ Is the code in a mutation-targeted crate?
 
 **Use when:** The output is a structured artifact (JSON, HTML, CLI help text) and you want to detect any change to its format or content.
 
-**Sweet spot:** `faultline-render` (JSON + HTML artifacts), `faultline-rs` (`--help` text), `faultline-sarif` and `faultline-junit` (export format).
+**Sweet spot:** `faultline-render` (JSON + HTML artifacts), `faultline-rs` (`--help` text). The SARIF and JUnit exporters use unit and property tests instead of snapshots.
 
 **Examples from faultline:**
 - `golden_analysis_json` — snapshots the canonical JSON report
@@ -75,15 +75,16 @@ Is the code in a mutation-targeted crate?
 
 **Use when:** The code parses, deserializes, or processes untrusted or arbitrary input and must not panic.
 
-**Sweet spot:** Deserialization paths (`faultline-store` JSON loading), Git output parsing (`faultline-git`), HTML escaping (`faultline-render`), CLI argument parsing (`faultline-rs`).
+**Sweet spot:** Deserialization paths (reports and stored observations) and the export adapters that consume them.
 
 **Examples from faultline:**
-- `fuzz_git_diff_parse` — arbitrary byte strings as `git diff --name-status` output
-- `fuzz_store_json` — arbitrary byte strings as `observations.json`
-- `fuzz_html_escape` — adversarial strings through the HTML escaper
+- `fuzz_analysis_report` — arbitrary byte strings as a report
+- `fuzz_store_json` — arbitrary byte strings as `observations.json` content
 - `fuzz_sarif_export` / `fuzz_junit_export` — arbitrary report JSON through export adapters
 
-**Run with:** `cargo xtask fuzz --duration 60`
+`fuzz_git_diff_parse`, `fuzz_html_escape`, and `fuzz_cli_args` are standalone models that call no faultline code. They do not count as coverage of the Git adapter, renderer, or CLI. When you add a target, call the shipped function.
+
+**Run with:** `cargo xtask fuzz --duration 60` for `fuzz_analysis_report`, or `cargo fuzz run <target> -- -max_total_time=60` for any other target. No CI workflow runs fuzzing.
 
 **When NOT to use:** For pure domain logic that only receives well-typed Rust values (use property tests instead).
 

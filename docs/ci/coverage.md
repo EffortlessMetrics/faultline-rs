@@ -23,7 +23,11 @@ Those are separate proof lanes.
 The Coverage workflow runs on:
 - push to `main`,
 - `workflow_dispatch`,
-- PRs labeled `coverage`, `full-ci`, or `ci:full`.
+- PRs against `main` labeled `coverage`, `full-ci`, or `ci:full`.
+
+The push and PR triggers apply only when the change touches `crates/`, the root
+`Cargo.toml` or `Cargo.lock`, `codecov.yml`, the workflow itself, or this page.
+The job runs on Linux only.
 
 ## Artifacts and receipts
 
@@ -31,5 +35,6 @@ Codecov comments are disabled. Durable receipts are:
 - `coverage.json` — machine-readable coverage data from `cargo-llvm-cov`,
 - `coverage.txt` — human-readable coverage summary,
 - `lcov.info` — standard LCOV format for integration with tools,
+- `coverage-receipt.json` — which files were produced and what the result does not claim,
 - the GitHub Actions coverage artifact — retention policy: 14 days,
 - the Codecov dashboard — public read-only visibility.

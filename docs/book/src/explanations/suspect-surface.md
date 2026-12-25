@@ -13,11 +13,11 @@ Each changed file receives a priority score computed from additive bonuses on a 
 | Factor | Score |
 |--------|-------|
 | Base (every file) | 100 |
-| Execution surface (workflow, build.rs, shell script) | +200 |
+| Execution surface (GitHub workflow, `build.rs`, `.sh` file, or anything under top-level `scripts/`) | +200 |
 | Deleted file | +150 |
 | Renamed file | +100 |
-| Source file (.rs, .py, .js, etc.) | +50 |
-| Test file | +25 |
+| Source file (under a `src/` directory) | +50 |
+| Test file (under a `tests/` directory) | +25 |
 
 Bonuses stack. A deleted build script scores 100 (base) + 200 (execution surface) + 150 (deleted) = 450.
 
@@ -37,28 +37,30 @@ The ranking algorithm is deterministic: identical inputs always produce identica
 
 ## Surface kind classification
 
-Each file is classified using the existing `surface_kind()` function from `faultline-surface`:
+Each file is classified by its path alone, using the `surface_kind()` function in `faultline-surface`. The first matching row applies:
 
-| Kind | Examples |
-|------|----------|
-| `source` | `.rs`, `.py`, `.js`, `.go`, `.java` |
-| `tests` | Files in `tests/`, `test_*.py`, `*_test.go` |
-| `scripts` | `.sh`, `.bash`, `.ps1` |
-| `workflows` | `.github/workflows/*.yml` |
-| `build-script` | `build.rs`, `Makefile`, `CMakeLists.txt` |
-| `docs` | `.md`, `.rst`, `.txt` in doc directories |
-| `lockfile` | `Cargo.lock`, `package-lock.json`, `yarn.lock` |
-| `other` | Everything else |
+| Kind | Rule |
+|------|------|
+| `lockfile` | Named `Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Gemfile.lock`, `poetry.lock`, or `composer.lock` |
+| `workflows` | Under `.github/workflows/` |
+| `build-script` | Named `build.rs` |
+| `tests` | Under a `tests/` directory at any level |
+| `benchmarks` | Under a `benches/` directory at any level |
+| `scripts` | Under the top-level `scripts/` directory, or ending in `.sh` |
+| `source` | Under a `src/` directory at any level |
+| `docs` | Under the top-level `docs/` directory, or ending in `.md` |
+| `migrations` | Path contains `migration` |
+| `other` | Everything else, including `Makefile`, `CMakeLists.txt`, `.ps1` files, and source files outside a `src/` directory |
 
-The `is_execution_surface` flag is `true` for workflows, scripts, and build scripts.
+The `is_execution_surface` flag is checked separately. It is `true` for files under `.github/workflows/`, files named `build.rs`, files under the top-level `scripts/` directory, and files ending in `.sh`. A shell script under `tests/` therefore has the kind `tests` and is also an execution surface.
 
 ## Owner hints
 
 Each suspect entry includes an optional `owner_hint` — a suggested person or team to contact about the file. Owner hints are derived from two sources, in priority order:
 
-1. **CODEOWNERS file** — If a `.github/CODEOWNERS` or `CODEOWNERS` file exists in the repository root, faultline parses it and matches each changed path against the patterns. The first matching owner is used.
+1. **CODEOWNERS file** — If `.github/CODEOWNERS` or, failing that, a root `CODEOWNERS` file exists in the repository's working tree, faultline parses it and matches each changed path against the patterns. The last matching rule wins, as on GitHub; if that rule lists several owners, the first one is shown. A path that no rule matches has no hint.
 
-2. **Git-blame frequency** — If no CODEOWNERS file exists, faultline falls back to git-blame heuristics: for each changed file, it finds the most-frequent committer in the last 90 days.
+2. **Author frequency** — If no CODEOWNERS file exists, faultline uses `git log`: for each changed file, it finds the most frequent commit author in the last 90 days. Ties are broken by name.
 
 If neither source produces an owner, the `owner_hint` is `null`.
 
@@ -66,7 +68,7 @@ If neither source produces an owner, the `owner_hint` is `null`.
 
 The suspect surface is stored in the `AnalysisReport` as a `suspect_surface` array. Each entry is a `SuspectEntry` with fields: `path`, `priority_score`, `surface_kind`, `change_status`, `is_execution_surface`, and `owner_hint`.
 
-The HTML report renders the suspect surface as a prioritized list with visual distinction for execution surfaces. The Markdown dossier includes the top 10 entries. The JSON artifact includes the full array.
+The HTML report renders the suspect surface as a prioritized list with visual distinction for execution surfaces. The Markdown dossier includes the top 10 entries and says when others are left out. The JSON artifact includes the full array.
 
 ## Relationship to SurfaceSummary
 

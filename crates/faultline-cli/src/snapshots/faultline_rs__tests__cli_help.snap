@@ -51,10 +51,10 @@ Options:
           [default: 64]
 
       --verify-monotonicity
-          Alias for `--monotonicity sample` (at most 8 extra probes). Off by default so a plain boundary search stays cheap. Conflicts with an explicit `--monotonicity`
+          Alias for `--monotonicity sample` (at most 8 sampling probes). Off by default so a plain boundary search stays cheap. Conflicts with an explicit `--monotonicity`
 
       --monotonicity <MONOTONICITY>
-          Non-monotonic verification mode: off (default), sample (8 probes), sample:N (at most N probes), or exhaustive (probe every unobserved revision). Finding a contradiction reports an explicit non-monotonic window; sampling without one does not prove its absence
+          Non-monotonic verification mode: off (default), sample (8 sampling probes), sample:N (at most N sampling probes), or exhaustive (probe every unobserved revision). Finding a contradiction reports an explicit non-monotonic window; sampling without one does not prove its absence. After a sampled contradiction, narrowing resumes within `--max-probes`, so more than N extra probes may run
 
       --resume
           Explicit resume from cached observations (default behavior)

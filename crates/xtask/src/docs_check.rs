@@ -7,6 +7,7 @@
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// A single broken link found during checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,39 @@ impl std::fmt::Display for BrokenLink {
             self.reason,
         )
     }
+}
+
+/// Arguments for building the book under `<root>/target/docs-check/book`.
+///
+/// The destination must be absolute: mdBook 0.4 resolves a relative
+/// `--dest-dir` against the book root and 0.5 against the working directory,
+/// so only an absolute path keeps output out of the tracked tree in both.
+/// SUMMARY chapters such as `../../patterns/...` are written two levels above
+/// the destination, which the nesting keeps under ignored `target/`.
+fn mdbook_args(root: &Path) -> [PathBuf; 4] {
+    [
+        PathBuf::from("build"),
+        root.join("docs").join("book"),
+        PathBuf::from("--dest-dir"),
+        root.join("target").join("docs-check").join("book"),
+    ]
+}
+
+/// Build the mdBook site without touching the tracked book output.
+pub fn build_book(root: &Path) -> Result<()> {
+    let args = mdbook_args(root);
+    println!(
+        "=> mdbook {}",
+        args.each_ref().map(|a| a.display().to_string()).join(" ")
+    );
+    let status = Command::new("mdbook")
+        .args(args)
+        .status()
+        .context("failed to execute mdbook")?;
+    if !status.success() {
+        bail!("contract broken: mdbook build");
+    }
+    Ok(())
 }
 
 /// Collect all Markdown files to check from the workspace root.
@@ -202,6 +236,20 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn book_build_destination_is_absolute_under_target() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let [_, source, flag, dest] = mdbook_args(tmp.path());
+        anyhow::ensure!(flag == Path::new("--dest-dir"));
+        anyhow::ensure!(source == tmp.path().join("docs/book"), "{source:?}");
+        anyhow::ensure!(dest.is_absolute(), "relative destination: {dest:?}");
+        anyhow::ensure!(
+            dest == tmp.path().join("target/docs-check/book"),
+            "{dest:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn extract_inline_links() -> Result<()> {

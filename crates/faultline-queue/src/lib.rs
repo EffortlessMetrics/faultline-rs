@@ -13,7 +13,9 @@
 //! 3. Reconstruct the implicated change alone on the baseline. An isolated
 //!    failure is causal attribution; otherwise run bounded delta debugging
 //!    over the failing prefix to find a minimal failing subset and verify
-//!    that each member passes individually (an interaction).
+//!    that each member passes individually (an interaction). A subset that
+//!    fails without the implicated change is a dependency effect, because the
+//!    queue passed until that change was added; it is never attributed.
 //! 4. Remove attributed entries and continue on the remaining queue so
 //!    multiple independent faults are found without starting over. Observed
 //!    states, materializations, and probe results are cached by content
@@ -27,8 +29,8 @@ use faultline_ports::{CheckoutPort, HistoryPort, ProbePort, QueueIntegrationPort
 use faultline_types::{
     AnalysisReport, AnalysisRequest, AttributionBasis, BoundaryBasis, CheckedOutRevision, CommitId,
     Confidence, DiagnosticFinding, ExperimentEvidence, FaultlineError, HistoryMode,
-    IntegrationStrategy, LocalizationOutcome, ProbeObservation, ProbeSpec, QueueEntry, Result,
-    RevisionSpec, RunHandle, SearchPolicy,
+    IntegrationStrategy, LocalizationOutcome, PathChange, ProbeObservation, ProbeSpec, QueueEntry,
+    RedactionPolicy, Result, RevisionSequence, RevisionSpec, RunHandle, SearchPolicy,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,8 @@ impl NamedCheck {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct QueueDiagnosisPolicy {
+    /// Prefix-search policy. Queue diagnosis runs each check once per queue
+    /// state, so `flake_policy.retries` must be 0.
     pub search: SearchPolicy,
     pub max_subset_experiments: usize,
     pub max_total_probes: Option<usize>,
@@ -217,8 +221,9 @@ pub enum ReproductionAssessment {
     FidelityNotEstablished { reasons: Vec<String> },
     /// The known-good baseline itself failed one or more checks.
     BaselineNotGood { failing_checks: Vec<String> },
-    /// The diagnosis stopped before reproduction could be assessed (for
-    /// example budget exhaustion or an unapplicable change).
+    /// Reproduction could not be assessed (for example budget exhaustion, an
+    /// unapplicable change, or a queue head check that was skipped or timed
+    /// out).
     Incomplete { reasons: Vec<String> },
 }
 
@@ -228,7 +233,9 @@ pub struct QueueDiagnosisRequest {
     pub schema_version: String,
     #[serde(default = "default_repo_root")]
     pub repo_root: PathBuf,
-    /// Known-good baseline commit the queue starts from.
+    /// Known-good baseline commit the queue starts from. This, every entry
+    /// head, and `expected_failed_commit` must be full object ids: a branch
+    /// or tag name could move without making a plan stale.
     pub base: CommitId,
     /// Ordered queue entries; order is part of the queue identity.
     pub entries: Vec<QueueEntry>,
@@ -498,6 +505,64 @@ pub struct RecoveryReport {
     pub wall_clock_ms: u64,
 }
 
+impl RecoveryReport {
+    /// Copy of this report for writing to a shareable artifact.
+    ///
+    /// Check definitions and free-text reasons are redacted. The plan's
+    /// entries, decision, and evidence fingerprint are kept, so the result
+    /// can still be verified against the original manifest.
+    pub fn redacted(&self, policy: &RedactionPolicy) -> Self {
+        let mut report = self.clone();
+        for check in &mut report.diagnosis.checks {
+            faultline_types::redact_probe_spec(&mut check.probe, policy);
+        }
+        if !policy.scrub_secrets {
+            return report;
+        }
+        let scrub = |texts: &mut Vec<String>| {
+            for text in texts {
+                *text = faultline_types::scrub_secrets(text);
+            }
+        };
+        let diagnosis = &mut report.diagnosis;
+        for signature in diagnosis
+            .checks
+            .iter_mut()
+            .filter_map(|check| check.expected_failure_signature.as_mut())
+        {
+            *signature = faultline_types::scrub_secrets(signature);
+        }
+        for rejected in &mut diagnosis.rejected_evidence {
+            rejected.reason = faultline_types::scrub_secrets(&rejected.reason);
+        }
+        for finding in &mut diagnosis.findings {
+            if let AttributionBasis::Unresolved { reasons } = &mut finding.basis {
+                scrub(reasons);
+            }
+        }
+        scrub(&mut diagnosis.status_reasons);
+        scrub(&mut diagnosis.fidelity.reasons);
+        match &mut diagnosis.reproduction {
+            ReproductionAssessment::NotReproduced { reasons, .. }
+            | ReproductionAssessment::MechanismUnverified { reasons, .. }
+            | ReproductionAssessment::FidelityNotEstablished { reasons }
+            | ReproductionAssessment::Incomplete { reasons } => scrub(reasons),
+            ReproductionAssessment::Reproduced { .. }
+            | ReproductionAssessment::BaselineNotGood { .. } => {}
+        }
+        scrub(&mut report.plan.reasons);
+        scrub(&mut report.plan.notes);
+        match &mut report.outcome {
+            RecoveryOutcome::NoAction { reasons }
+            | RecoveryOutcome::Refused { reasons }
+            | RecoveryOutcome::RecoveryFailed { reasons, .. }
+            | RecoveryOutcome::DiagnosisInconclusive { reasons, .. } => scrub(reasons),
+            RecoveryOutcome::Recovered { .. } | RecoveryOutcome::StaleEvidence { .. } => {}
+        }
+        report
+    }
+}
+
 /// Memory-only run store used by the controller's internal localization
 /// searches; the controller's own oracle provides cross-run reuse.
 struct MemoryRunStore;
@@ -562,6 +627,53 @@ impl CheckoutPort for CountingCheckout<'_> {
     fn cleanup_checkout(&self, checkout: &CheckedOutRevision) -> Result<()> {
         self.inner.cleanup_checkout(checkout)
     }
+}
+
+/// History limited to the baseline and one synthetic state per queue entry.
+///
+/// Walking the synthetic commits with Git would also visit PR-side commits
+/// under the merge strategy and intermediate commits under rebase. Neither is
+/// a state the queue would land, and neither maps to an entry.
+struct QueueStateHistory<'a> {
+    inner: &'a dyn HistoryPort,
+    revisions: Vec<CommitId>,
+}
+
+impl HistoryPort for QueueStateHistory<'_> {
+    fn linearize(
+        &self,
+        _good: &RevisionSpec,
+        _bad: &RevisionSpec,
+        _mode: HistoryMode,
+    ) -> Result<RevisionSequence> {
+        Ok(RevisionSequence {
+            revisions: self.revisions.clone(),
+        })
+    }
+
+    fn changed_paths(&self, from: &CommitId, to: &CommitId) -> Result<Vec<PathChange>> {
+        self.inner.changed_paths(from, to)
+    }
+
+    fn codeowners_for_paths(&self, paths: &[String]) -> Result<HashMap<String, Option<String>>> {
+        self.inner.codeowners_for_paths(paths)
+    }
+
+    /// Owner hints appear only in localization reports, which the queue
+    /// discards, so it does not read the history for them.
+    fn blame_frequency(&self, _paths: &[String]) -> Result<HashMap<String, Option<String>>> {
+        Ok(HashMap::new())
+    }
+}
+
+/// What one reconstructed entry subset says about the investigated failure.
+enum StateEvaluation {
+    Passed(CommitId),
+    /// Failed, with the expected failure signature when one is declared.
+    Failed(CommitId),
+    /// Neither a pass nor the investigated failure; the text completes a
+    /// sentence whose subject is the subset.
+    Unusable(String),
 }
 
 struct Oracle<'a> {
@@ -642,10 +754,18 @@ impl<'a> Oracle<'a> {
             };
         }
         self.accounting.borrow_mut().integration_calls += 1;
-        let result = self
-            .integration
-            .integrate_with_strategy(self.base, entries, self.request.integration_strategy)
-            .map_err(|err| err.to_string());
+        let result = self.integration.integrate_with_strategy(
+            self.base,
+            entries,
+            self.request.integration_strategy,
+        );
+        // Only a change that does not apply says something about the queue. Any
+        // other failure is environmental and must keep its kind.
+        let result = match result {
+            Ok(states) => Ok(states),
+            Err(FaultlineError::Integration(message)) => Err(message),
+            Err(err) => return Err(err),
+        };
         if let Ok(states) = &result {
             let ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
             let mut map = self.commit_entries.borrow_mut();
@@ -727,6 +847,8 @@ impl<'a> Oracle<'a> {
         let check_fingerprint = check.check_fingerprint();
         let expected_failed = self.request.expected_failed_commit.as_ref();
         let full_head = self.is_full_queue_head(commit);
+        let mut identified = Vec::new();
+        let mut accepted = None;
         for observation in candidates {
             let mut rejection = None;
             if observation.commit != *commit {
@@ -772,6 +894,9 @@ impl<'a> Oracle<'a> {
                     actual_tree.0, observation.tree.0
                 ));
             }
+            if rejection.is_none() {
+                identified.push(observation.clone());
+            }
             if rejection.is_none()
                 && observation.class == ObservationClass::Fail
                 && let Some(expected_signature) = &check.expected_failure_signature
@@ -795,6 +920,32 @@ impl<'a> Oracle<'a> {
                 self.record_rejected(&observation, reason);
                 continue;
             }
+            if accepted.is_none() {
+                accepted = Some(observation);
+            }
+        }
+        // Records for one state that disagree prove nothing about it, whatever
+        // order they were supplied in; the predicate has to run.
+        if let Some(first) = identified.first()
+            && identified.iter().any(|other| other.class != first.class)
+        {
+            let classes = identified
+                .iter()
+                .map(|observation| format!("'{}' is {:?}", observation.id, observation.class))
+                .collect::<Vec<_>>()
+                .join(", ");
+            for observation in &identified {
+                self.record_rejected(
+                    observation,
+                    format!(
+                        "conflicting supplied observations for check '{}' at {}: {classes}",
+                        check.id, commit.0
+                    ),
+                );
+            }
+            return Ok(None);
+        }
+        if let Some(observation) = accepted {
             let key = (check.id.clone(), commit.0.clone());
             let equivalence = if observation.commit == *commit {
                 "exact_commit"
@@ -929,7 +1080,7 @@ impl<'a> Oracle<'a> {
         entries: &[QueueEntry],
         check: &NamedCheck,
         count_subset: bool,
-    ) -> Result<(ObservationClass, CommitId)> {
+    ) -> Result<StateEvaluation> {
         if count_subset {
             let mut accounting = self.accounting.borrow_mut();
             if accounting.subset_experiments >= self.max_subset_experiments {
@@ -940,10 +1091,26 @@ impl<'a> Oracle<'a> {
             }
             accounting.subset_experiments += 1;
         }
-        let states = self.materialize_entries(entries)?;
+        let states = match self.materialize_entries(entries) {
+            Ok(states) => states,
+            Err(FaultlineError::Integration(message)) => {
+                return Ok(StateEvaluation::Unusable(format!(
+                    "could not be reconstructed: {message}"
+                )));
+            }
+            Err(err) => return Err(err),
+        };
         let commit = states.last().cloned().unwrap_or_else(|| self.base.clone());
-        let class = self.observe_at_commit(&commit, check)?;
-        Ok((class, commit))
+        Ok(match self.observe_at_commit(&commit, check)? {
+            ObservationClass::Pass => StateEvaluation::Passed(commit),
+            ObservationClass::Fail
+                if self.failure_signature_matches(&commit, check) == Some(false) =>
+            {
+                StateEvaluation::Unusable("failed without the expected failure signature".into())
+            }
+            ObservationClass::Fail => StateEvaluation::Failed(commit),
+            other => StateEvaluation::Unusable(format!("evaluated as {other:?}")),
+        })
     }
 }
 
@@ -1024,6 +1191,11 @@ impl<'a> QueueController<'a> {
             };
             let outcome = if plan.decision == RecoveryPlanDecision::NoAction {
                 RecoveryOutcome::NoAction { reasons }
+            } else if diagnosis.status == QueueDiagnosisStatus::Inconclusive {
+                RecoveryOutcome::DiagnosisInconclusive {
+                    status: diagnosis.status.clone(),
+                    reasons: diagnosis.status_reasons.clone(),
+                }
             } else {
                 RecoveryOutcome::Refused { reasons }
             };
@@ -1040,27 +1212,43 @@ impl<'a> QueueController<'a> {
                 wall_clock_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             });
         }
-        let verification = verify_recovery_with_oracle(request, &plan, &oracle)?;
+        // A verification that cannot finish must not discard the diagnosis.
+        let verification = match verify_recovery_with_oracle(request, &plan, &oracle) {
+            Ok(verification) => Ok(verification),
+            Err(FaultlineError::BudgetExhausted(message)) => Err(RecoveryOutcome::Refused {
+                reasons: vec![format!(
+                    "recovery verification could not complete: {message}"
+                )],
+            }),
+            Err(FaultlineError::Integration(message)) => Err(RecoveryOutcome::RecoveryFailed {
+                failing_checks: Vec::new(),
+                reasons: vec![format!("kept queue could not be reconstructed: {message}")],
+            }),
+            Err(err) => return Err(err),
+        };
         let outcome = match &verification {
-            RecoveryVerification::Verified {
+            Ok(RecoveryVerification::Verified {
                 reconstructed_entries,
                 checks,
-            } => RecoveryOutcome::Recovered {
+            }) => RecoveryOutcome::Recovered {
                 final_entries: reconstructed_entries.clone(),
                 verified_checks: checks.iter().map(|check| check.check_id.clone()).collect(),
             },
-            RecoveryVerification::Failed { failing_checks, .. } => {
+            Ok(RecoveryVerification::Failed { failing_checks, .. }) => {
                 RecoveryOutcome::RecoveryFailed {
                     failing_checks: failing_checks.clone(),
-                    reasons: vec!["reconstructed queue still fails the listed checks".to_string()],
+                    reasons: vec![
+                        "the listed checks did not pass on the reconstructed queue".to_string(),
+                    ],
                 }
             }
-            RecoveryVerification::StaleEvidence { expected, actual } => {
+            Ok(RecoveryVerification::StaleEvidence { expected, actual }) => {
                 RecoveryOutcome::StaleEvidence {
                     expected: expected.clone(),
                     actual: actual.clone(),
                 }
             }
+            Err(outcome) => outcome.clone(),
         };
         let accounting = oracle.snapshot_accounting();
         let comparison = baseline_comparison(request.entries.len(), &accounting);
@@ -1068,7 +1256,7 @@ impl<'a> QueueController<'a> {
             schema_version: QUEUE_REPORT_SCHEMA_VERSION.to_string(),
             diagnosis,
             plan,
-            verification: Some(verification),
+            verification: verification.ok(),
             outcome,
             accounting,
             comparison,
@@ -1081,6 +1269,7 @@ impl<'a> QueueController<'a> {
         request: &QueueDiagnosisRequest,
         plan: &RecoveryPlan,
     ) -> Result<RecoveryVerification> {
+        validate_request(request)?;
         let checkout_count = Cell::new(0usize);
         let counting = CountingCheckout {
             inner: self.checkout,
@@ -1153,7 +1342,7 @@ impl<'a> QueueController<'a> {
         let mut head_observations: Vec<CheckObservationSummary> = Vec::new();
         let mut head_failing_checks: Vec<String> = Vec::new();
         let mut baseline_failing_checks: Vec<String> = Vec::new();
-        let mut mechanism_unverified = false;
+        let mut mechanism_unverified_checks: Vec<String> = Vec::new();
         let mut mechanism_reasons: Vec<String> = Vec::new();
         let mut fidelity = FidelityAssessment {
             strategy: request.integration_strategy,
@@ -1223,7 +1412,7 @@ impl<'a> QueueController<'a> {
                     ));
                 }
             }
-            Err(err) => {
+            Err(err @ FaultlineError::Integration(_)) => {
                 unapplicable = true;
                 status_reasons.push(err.to_string());
                 fidelity.status = FidelityStatus::Unreadable;
@@ -1231,6 +1420,7 @@ impl<'a> QueueController<'a> {
                     .reasons
                     .push("full queue could not be reconstructed".into());
             }
+            Err(err) => return Err(err),
         }
 
         let fidelity_blocks = if unapplicable {
@@ -1289,9 +1479,13 @@ impl<'a> QueueController<'a> {
                     Err(err) => return Err(err),
                 };
                 if base_class != ObservationClass::Pass {
-                    baseline_not_good = true;
                     any_satisfied_check = false;
-                    baseline_failing_checks.push(check.id.clone());
+                    if base_class == ObservationClass::Fail {
+                        baseline_not_good = true;
+                        baseline_failing_checks.push(check.id.clone());
+                    } else {
+                        inconclusive = true;
+                    }
                     status_reasons.push(format!(
                         "baseline {} evaluated as {:?} for check '{}'",
                         request.base.0, base_class, check.id
@@ -1377,7 +1571,7 @@ impl<'a> QueueController<'a> {
                     failure_signature_matched: signature_matched,
                 });
                 if signature_checked && signature_matched != Some(true) {
-                    mechanism_unverified = true;
+                    mechanism_unverified_checks.push(check.id.clone());
                     any_satisfied_check = false;
                     inconclusive = true;
                     let reason = format!(
@@ -1403,6 +1597,7 @@ impl<'a> QueueController<'a> {
                 any_failing_check = true;
 
                 let mut active_entries = request.entries.clone();
+                let mut held_interactions: Vec<Vec<String>> = Vec::new();
                 let mut rounds = 0usize;
                 let mut check_done = false;
                 while !check_done {
@@ -1433,7 +1628,7 @@ impl<'a> QueueController<'a> {
 
                     let states = match oracle.materialize_entries(&active_entries) {
                         Ok(states) => states,
-                        Err(err) => {
+                        Err(err @ FaultlineError::Integration(_)) => {
                             unapplicable = true;
                             any_satisfied_check = false;
                             status_reasons.push(err.to_string());
@@ -1449,6 +1644,7 @@ impl<'a> QueueController<'a> {
                             ));
                             break;
                         }
+                        Err(err) => return Err(err),
                     };
                     let active_head = states
                         .last()
@@ -1479,12 +1675,19 @@ impl<'a> QueueController<'a> {
                     if active_head_class == ObservationClass::Pass {
                         break;
                     }
-                    if active_head_class != ObservationClass::Fail {
+                    let unusable_head = if active_head_class != ObservationClass::Fail {
+                        Some(format!("evaluated as {active_head_class:?}"))
+                    } else if oracle.failure_signature_matches(&active_head, check) == Some(false) {
+                        Some("failed without the expected failure signature".to_string())
+                    } else {
+                        None
+                    };
+                    if let Some(description) = unusable_head {
                         any_satisfied_check = false;
                         inconclusive = true;
                         status_reasons.push(format!(
-                            "remaining queue head evaluated as {:?} for check '{}'",
-                            active_head_class, check.id
+                            "remaining queue head {description} for check '{}'",
+                            check.id
                         ));
                         findings.push(unresolved_finding(
                             &check.id,
@@ -1493,9 +1696,7 @@ impl<'a> QueueController<'a> {
                                 .map(|entry| entry.id.clone())
                                 .collect(),
                             vec![active_head],
-                            vec![format!(
-                                "remaining queue head observation is {active_head_class:?}"
-                            )],
+                            vec![format!("remaining queue head {description}")],
                             Confidence::low(),
                         ));
                         break;
@@ -1506,14 +1707,20 @@ impl<'a> QueueController<'a> {
                         repo_root: request.repo_root.clone(),
                         good: RevisionSpec(request.base.0.clone()),
                         bad: RevisionSpec(active_head.0.clone()),
-                        history_mode: HistoryMode::AncestryPath,
+                        history_mode: HistoryMode::FirstParent,
                         probe: check.probe.clone(),
                         policy: request.policy.search.clone(),
                     };
                     let scoped_probe = ScopedProbe { oracle, check };
                     let store = MemoryRunStore;
-                    let app =
-                        FaultlineApp::new(self.history, oracle.checkouts, &scoped_probe, &store);
+                    let history = QueueStateHistory {
+                        inner: self.history,
+                        revisions: std::iter::once(&request.base)
+                            .chain(&states)
+                            .cloned()
+                            .collect(),
+                    };
+                    let app = FaultlineApp::new(&history, oracle.checkouts, &scoped_probe, &store);
                     let localized = match app.localize(run_request) {
                         Ok(localized) => localized,
                         Err(FaultlineError::BudgetExhausted(message)) => {
@@ -1577,7 +1784,8 @@ impl<'a> QueueController<'a> {
                             let entry = active_entries[index].clone();
                             let prefix = active_entries[..=index].to_vec();
                             let attribution =
-                                match attribute(oracle, check, &prefix, &entry, &request.entries) {
+                                match attribute(oracle, check, &prefix, &entry, &held_interactions)
+                                {
                                     Ok(result) => result,
                                     Err(FaultlineError::BudgetExhausted(message)) => {
                                         budget_exhausted = true;
@@ -1650,7 +1858,7 @@ impl<'a> QueueController<'a> {
                                     active_entries.retain(|candidate| {
                                         !minimal_subset.contains(&candidate.id)
                                     });
-                                    check_done = true;
+                                    held_interactions.push(minimal_subset);
                                 }
                                 AttributionResult::Unresolved { reasons } => {
                                     any_satisfied_check = false;
@@ -1738,9 +1946,9 @@ impl<'a> QueueController<'a> {
             ReproductionAssessment::BaselineNotGood {
                 failing_checks: baseline_failing_checks,
             }
-        } else if mechanism_unverified {
+        } else if !mechanism_unverified_checks.is_empty() {
             ReproductionAssessment::MechanismUnverified {
-                failing_checks: head_failing_checks,
+                failing_checks: mechanism_unverified_checks,
                 reasons: mechanism_reasons,
             }
         } else if !head_failing_checks.is_empty()
@@ -1770,7 +1978,12 @@ impl<'a> QueueController<'a> {
                 failing_checks: head_failing_checks,
                 mechanism_verified: false,
             }
-        } else if budget_exhausted || unapplicable || head_observations.len() < request.checks.len()
+        } else if budget_exhausted
+            || unapplicable
+            || head_observations.len() < request.checks.len()
+            || head_observations
+                .iter()
+                .any(|observed| observed.class != ObservationClass::Pass)
         {
             ReproductionAssessment::Incomplete {
                 reasons: status_reasons.clone(),
@@ -1816,6 +2029,35 @@ fn validate_request(request: &QueueDiagnosisRequest) -> Result<()> {
             "a queue diagnosis requires at least one check".into(),
         ));
     }
+    let retries = request.policy.search.flake_policy.retries;
+    if retries > 0 {
+        return Err(FaultlineError::InvalidInput(format!(
+            "queue diagnosis runs each check once per queue state; \
+             policy.search.flake_policy.retries must be 0, not {retries}"
+        )));
+    }
+    let named_commits = std::iter::once(("base".to_string(), &request.base))
+        .chain(
+            request
+                .entries
+                .iter()
+                .map(|entry| (format!("head of entry '{}'", entry.id), &entry.head)),
+        )
+        .chain(
+            request
+                .expected_failed_commit
+                .iter()
+                .map(|commit| ("expected_failed_commit".to_string(), commit)),
+        );
+    for (field, commit) in named_commits {
+        let id = commit.0.as_str();
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(FaultlineError::InvalidInput(format!(
+                "{field} must be a full 40- or 64-character commit id, not '{id}'; \
+                 a name could move after diagnosis"
+            )));
+        }
+    }
     let mut supplied_ids = std::collections::HashSet::new();
     for observation in &request.supplied_observations {
         if !supplied_ids.insert(observation.id.clone()) {
@@ -1842,6 +2084,17 @@ fn validate_request(request: &QueueDiagnosisRequest) -> Result<()> {
                 check.id
             )));
         }
+        if check
+            .expected_failure_signature
+            .as_deref()
+            .is_some_and(|signature| signature.trim().is_empty())
+        {
+            return Err(FaultlineError::InvalidInput(format!(
+                "check '{}' has an empty expected_failure_signature, which would match any \
+                 failure; omit the field instead",
+                check.id
+            )));
+        }
     }
     Ok(())
 }
@@ -1863,27 +2116,210 @@ fn unresolved_finding(
     }
 }
 
+/// Why the failure of `failing` may come from holding out a change that one of
+/// its entries is stacked on, if it may.
+///
+/// Members of an interaction are innocent alone, so an entry that needs one of
+/// them fails in the remaining queue only because that member was held out.
+/// All held interactions are put back together, each without one member so that
+/// none is complete, and in every combination. They join the whole `prefix`,
+/// because an entry may also need changes that `failing` dropped, and `failing`
+/// alone, because `prefix` may hold a change that fails with the restored ones.
+/// Only entries queued ahead of `implicated` are put back.
+///
+/// A restored state that fails confirms the attribution only if it is the whole
+/// `prefix` and passes without each entry of `failing`. Otherwise something
+/// else may break it, and it says nothing about those entries. A restored
+/// `failing` alone may still lack a predecessor, so it can only clear them.
+fn held_out_dependency(
+    oracle: &Oracle<'_>,
+    check: &NamedCheck,
+    prefix: &[QueueEntry],
+    failing: &[QueueEntry],
+    implicated: &QueueEntry,
+    held_interactions: &[Vec<String>],
+) -> Result<Option<String>> {
+    if held_interactions.is_empty() {
+        return Ok(None);
+    }
+    let combinations = held_interactions
+        .iter()
+        .fold(1usize, |count, members| count.saturating_mul(members.len()));
+    let mut tried = std::collections::HashSet::new();
+    for combination in 0..combinations {
+        // Read `combination` as one digit per interaction: the member left out.
+        let mut digits = combination;
+        let mut restored: Vec<&String> = Vec::new();
+        for interaction in held_interactions {
+            let left_out = digits % interaction.len();
+            digits /= interaction.len();
+            restored.extend(
+                interaction
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != left_out)
+                    .map(|(_, id)| id),
+            );
+        }
+        let mut restored_prefix = None;
+        for (kept, is_prefix) in [(prefix, true), (failing, false)] {
+            let mut state: Vec<QueueEntry> = oracle
+                .request
+                .entries
+                .iter()
+                .take_while(|entry| entry.id != implicated.id)
+                .filter(|entry| {
+                    kept.iter().any(|member| member.id == entry.id) || restored.contains(&&entry.id)
+                })
+                .cloned()
+                .collect();
+            state.push(implicated.clone());
+            if state.len() == kept.len() || !tried.insert(entry_ids(&state)) {
+                continue;
+            }
+            let description = match oracle.evaluate_entries(&state, check, true)? {
+                StateEvaluation::Failed(_) => {
+                    if is_prefix {
+                        restored_prefix = Some(state);
+                    }
+                    continue;
+                }
+                StateEvaluation::Passed(_) => "passed".to_string(),
+                StateEvaluation::Unusable(description) => description,
+            };
+            return Ok(Some(format!(
+                "[{}] fails while an earlier interaction is held out, but [{}] {description}; \
+                 it may depend on a held-out change",
+                entry_ids(failing),
+                entry_ids(&state)
+            )));
+        }
+        let Some(state) = restored_prefix else {
+            continue;
+        };
+        if let Some((member, description)) =
+            unrepaired_removal(oracle, check, &state, failing.iter())?
+        {
+            return Ok(Some(format!(
+                "[{}] fails while an earlier interaction is held out, but [{}] without \
+                 '{member}' {description}; a dependency of '{member}' on a held-out change \
+                 cannot be ruled out",
+                entry_ids(failing),
+                entry_ids(&state)
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// The first of `members` whose removal does not make the failing `state` pass,
+/// with the result observed without it.
+fn unrepaired_removal<'e>(
+    oracle: &Oracle<'_>,
+    check: &NamedCheck,
+    state: &[QueueEntry],
+    members: impl Iterator<Item = &'e QueueEntry>,
+) -> Result<Option<(&'e str, String)>> {
+    for member in members {
+        let rest: Vec<QueueEntry> = state
+            .iter()
+            .filter(|entry| entry.id != member.id)
+            .cloned()
+            .collect();
+        let description = match oracle.evaluate_entries(&rest, check, true)? {
+            StateEvaluation::Passed(_) => continue,
+            StateEvaluation::Failed(_) => "still fails".to_string(),
+            StateEvaluation::Unusable(description) => description,
+        };
+        return Ok(Some((member.id.as_str(), description)));
+    }
+    Ok(None)
+}
+
+/// Why a member of the failing `subset` may be innocent, if one may be.
+///
+/// `subset` was tested without the rest of `prefix`, so it can fail because a
+/// predecessor is missing. A member that takes part in the investigated failure
+/// is also needed for it with every other entry in place: `prefix` without that
+/// member passes.
+fn unconfirmed_member(
+    oracle: &Oracle<'_>,
+    check: &NamedCheck,
+    prefix: &[QueueEntry],
+    subset: &[QueueEntry],
+    implicated: &QueueEntry,
+) -> Result<Option<String>> {
+    if subset.len() == prefix.len() {
+        // Nothing was dropped, and the reduction saw each removal pass.
+        return Ok(None);
+    }
+    // The prefix search already saw `prefix` pass without `implicated`.
+    let others = subset.iter().filter(|entry| entry.id != implicated.id);
+    Ok(
+        unrepaired_removal(oracle, check, prefix, others)?.map(|(member, description)| {
+            format!(
+                "[{}] fails without the other entries, but the queue up to '{}' without \
+                 '{member}' {description}; '{member}' may depend on an entry ahead of it",
+                entry_ids(subset),
+                implicated.id
+            )
+        }),
+    )
+}
+
+fn entry_ids(entries: &[QueueEntry]) -> String {
+    let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    ids.join(", ")
+}
+
+/// `subset` fails although the queue it was drawn from passed until
+/// `implicated` was added, so its failure is not the investigated one.
+fn dependency_effect(subset: &[QueueEntry], implicated: &QueueEntry) -> AttributionResult {
+    AttributionResult::Unresolved {
+        reasons: vec![format!(
+            "[{}] fails without the other entries, but the queue passed until '{}' was added; \
+             it may depend on an entry ahead of it",
+            entry_ids(subset),
+            implicated.id
+        )],
+    }
+}
+
+/// Attribute the failure that adding `implicated` to the passing rest of
+/// `prefix` introduced. Every result either blames `implicated` alone or an
+/// interaction that includes it.
 fn attribute(
     oracle: &Oracle<'_>,
     check: &NamedCheck,
     prefix: &[QueueEntry],
     implicated: &QueueEntry,
-    _all_entries: &[QueueEntry],
+    held_interactions: &[Vec<String>],
 ) -> Result<AttributionResult> {
-    let (isolated_class, isolated_commit) =
-        oracle.evaluate_entries(std::slice::from_ref(implicated), check, true)?;
-    match isolated_class {
-        ObservationClass::Fail => {
+    let isolated = std::slice::from_ref(implicated);
+    match oracle.evaluate_entries(isolated, check, true)? {
+        StateEvaluation::Failed(isolated_commit) => {
+            if let Some(reason) = held_out_dependency(
+                oracle,
+                check,
+                prefix,
+                isolated,
+                implicated,
+                held_interactions,
+            )? {
+                return Ok(AttributionResult::Unresolved {
+                    reasons: vec![reason],
+                });
+            }
             return Ok(AttributionResult::Independent {
                 entry_id: implicated.id.clone(),
                 isolated_commit,
             });
         }
-        ObservationClass::Pass => {}
-        other => {
+        StateEvaluation::Passed(_) => {}
+        StateEvaluation::Unusable(description) => {
             return Ok(AttributionResult::Unresolved {
                 reasons: vec![format!(
-                    "isolated change '{}' evaluated as {other:?}, not a usable pass/fail result",
+                    "isolated change '{}' {description}, not a usable pass/fail result",
                     implicated.id
                 )],
             });
@@ -1897,6 +2333,7 @@ fn attribute(
         let chunk_size = candidate.len().div_ceil(granularity);
         let chunk_count = candidate.len().div_ceil(chunk_size);
         let mut reduced = false;
+        let mut unusable = Vec::new();
         for chunk_index in 0..chunk_count {
             let subset: Vec<QueueEntry> = candidate
                 .iter()
@@ -1907,71 +2344,91 @@ fn attribute(
             if subset.is_empty() {
                 continue;
             }
-            let (class, _commit) = oracle.evaluate_entries(&subset, check, true)?;
-            if class == ObservationClass::Fail {
-                candidate = subset;
-                granularity = granularity.saturating_sub(1).max(2);
-                reduced = true;
-                break;
+            match oracle.evaluate_entries(&subset, check, true)? {
+                StateEvaluation::Failed(_)
+                    if !subset.iter().any(|entry| entry.id == implicated.id) =>
+                {
+                    return Ok(dependency_effect(&subset, implicated));
+                }
+                StateEvaluation::Failed(_) => {
+                    candidate = subset;
+                    granularity = granularity.saturating_sub(1).max(2);
+                    reduced = true;
+                    break;
+                }
+                StateEvaluation::Passed(_) => {}
+                StateEvaluation::Unusable(description) => {
+                    unusable.push(format!(
+                        "cannot establish a minimal failing subset: [{}] {description}",
+                        entry_ids(&subset)
+                    ));
+                }
             }
         }
         if reduced {
             continue;
         }
         if granularity >= candidate.len() {
+            // This pass removed each member in turn. An unusable result leaves
+            // the removed member neither cleared nor implicated.
+            if !unusable.is_empty() {
+                return Ok(AttributionResult::Unresolved { reasons: unusable });
+            }
             break;
         }
         granularity = (granularity * 2).min(candidate.len());
     }
 
-    if candidate.len() == 1 {
-        let only = &candidate[0];
-        let (class, commit) = oracle.evaluate_entries(&candidate, check, true)?;
-        if class == ObservationClass::Fail {
-            return Ok(AttributionResult::Independent {
-                entry_id: only.id.clone(),
-                isolated_commit: commit,
-            });
-        }
-        return Ok(AttributionResult::Unresolved {
-            reasons: vec![format!(
-                "minimal candidate '{}' no longer fails deterministically",
-                only.id
-            )],
-        });
-    }
-
     let mut individual_passing = Vec::with_capacity(candidate.len());
     for entry in &candidate {
-        let (class, commit) = oracle.evaluate_entries(std::slice::from_ref(entry), check, true)?;
-        match class {
-            ObservationClass::Pass => individual_passing.push(ExperimentEvidence {
+        match oracle.evaluate_entries(std::slice::from_ref(entry), check, true)? {
+            StateEvaluation::Passed(commit) => individual_passing.push(ExperimentEvidence {
                 entries: vec![entry.id.clone()],
                 commit,
-                class,
+                class: ObservationClass::Pass,
             }),
-            ObservationClass::Fail => {
-                return Ok(AttributionResult::Independent {
-                    entry_id: entry.id.clone(),
-                    isolated_commit: commit,
-                });
+            // `implicated` passed alone above, so this is another member.
+            StateEvaluation::Failed(_) => {
+                return Ok(dependency_effect(std::slice::from_ref(entry), implicated));
             }
-            other => {
+            StateEvaluation::Unusable(description) => {
                 return Ok(AttributionResult::Unresolved {
                     reasons: vec![format!(
-                        "individual interaction member '{}' evaluated as {other:?}",
+                        "individual interaction member '{}' {description}",
                         entry.id
                     )],
                 });
             }
         }
     }
-    let (combined_class, combined_commit) = oracle.evaluate_entries(&candidate, check, true)?;
-    if combined_class != ObservationClass::Fail {
+    let combined_commit = match oracle.evaluate_entries(&candidate, check, true)? {
+        StateEvaluation::Failed(commit) => commit,
+        StateEvaluation::Passed(_) => {
+            return Ok(AttributionResult::Unresolved {
+                reasons: vec!["minimal subset no longer fails deterministically".into()],
+            });
+        }
+        StateEvaluation::Unusable(description) => {
+            return Ok(AttributionResult::Unresolved {
+                reasons: vec![format!("minimal failing subset {description}")],
+            });
+        }
+    };
+    if let Some(reason) = unconfirmed_member(oracle, check, prefix, &candidate, implicated)? {
         return Ok(AttributionResult::Unresolved {
-            reasons: vec![format!(
-                "minimal subset no longer fails deterministically (observed {combined_class:?})"
-            )],
+            reasons: vec![reason],
+        });
+    }
+    if let Some(reason) = held_out_dependency(
+        oracle,
+        check,
+        prefix,
+        &candidate,
+        implicated,
+        held_interactions,
+    )? {
+        return Ok(AttributionResult::Unresolved {
+            reasons: vec![reason],
         });
     }
     let minimal_subset = candidate.iter().map(|entry| entry.id.clone()).collect();
@@ -1981,7 +2438,7 @@ fn attribute(
         combined_failing: ExperimentEvidence {
             entries: candidate.iter().map(|entry| entry.id.clone()).collect(),
             commit: combined_commit,
-            class: combined_class,
+            class: ObservationClass::Fail,
         },
     })
 }

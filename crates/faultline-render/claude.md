@@ -4,7 +4,6 @@ Artifact rendering adapter for report JSON, HTML, and optional Markdown.
 
 Primary files:
 - `src/lib.rs`
-- `src/markdown.rs`
 - `tests/bdd_scenarios.rs`
 - `proptest-regressions/*.snap`
 

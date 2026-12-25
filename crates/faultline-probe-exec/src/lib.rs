@@ -1,7 +1,9 @@
 use faultline_codes::ObservationClass;
 use faultline_ports::ProbePort;
 use faultline_types::FaultlineError;
-use faultline_types::{CheckedOutRevision, ProbeObservation, ProbeSpec, Result, ShellKind};
+use faultline_types::{
+    CheckedOutRevision, POWERSHELL_EXIT_EPILOGUE, ProbeObservation, ProbeSpec, Result, ShellKind,
+};
 #[cfg(target_os = "linux")]
 use std::io::IsTerminal;
 use std::io::Read;
@@ -92,6 +94,28 @@ const TASKKILL_GRACE: Duration = Duration::from_secs(10);
 /// Windows, process-group SIGKILL on Unix) is already issued by then; this
 /// bound keeps a wedged reaping path from defeating the probe timeout.
 const POST_KILL_WAIT: Duration = Duration::from_secs(5);
+/// Variables that bind Git to one particular repository, as listed by
+/// `git rev-parse --local-env-vars`. A caller such as a commit hook exports
+/// them for its own repository, and a predicate that inherited them would
+/// read or write that repository and index instead of the checkout under
+/// test. `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` are left inherited,
+/// as Git does for submodules: they carry settings such as credentials and
+/// `safe.directory`, not a repository location.
+const REPOSITORY_GIT_VARIABLES: [&str; 13] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
 
 /// Truncate output to at most `limit` bytes and append a marker when it exceeds the limit.
 /// The truncation point backs up to a UTF-8 boundary rather than splitting a codepoint.
@@ -1002,6 +1026,8 @@ impl ExecProbeAdapter {
     ) -> Result<ProbeObservation> {
         let kind = probe.kind();
         let timeout = Duration::from_secs(probe.timeout_seconds());
+        #[cfg(windows)]
+        reject_cmd_on_network_path(&checkout.path, probe)?;
         let mut command = build_command(probe);
         command
             .current_dir(&checkout.path)
@@ -1096,41 +1122,89 @@ pub fn format_probe_command(probe: &ProbeSpec) -> String {
     }
 }
 
+/// cmd.exe cannot start in a network directory. It falls back to the Windows
+/// directory, where a predicate would test, or modify, the wrong files.
+#[cfg(windows)]
+fn reject_cmd_on_network_path(checkout: &std::path::Path, probe: &ProbeSpec) -> Result<()> {
+    use std::path::{Component, Prefix};
+    let runs_cmd = matches!(
+        probe,
+        ProbeSpec::Shell {
+            shell: ShellKind::Default | ShellKind::Cmd,
+            ..
+        }
+    );
+    let on_network = matches!(
+        checkout.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    );
+    if runs_cmd && on_network {
+        return Err(FaultlineError::Probe(format!(
+            "cmd.exe cannot run in the network directory {}; \
+             use --shell powershell or a clone on a local drive",
+            checkout.display()
+        )));
+    }
+    Ok(())
+}
+
 fn build_command(probe: &ProbeSpec) -> Command {
-    match probe {
+    let (mut command, env) = match probe {
         ProbeSpec::Exec {
             program, args, env, ..
         } => {
-            let mut cmd = Command::new(program);
-            cmd.args(args);
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
-            cmd
+            let mut command = Command::new(program);
+            command.args(args);
+            (command, env)
         }
         ProbeSpec::Shell {
             shell, script, env, ..
         } => {
-            let (program, args): (&str, Vec<&str>) = match shell {
-                ShellKind::Default => {
-                    if cfg!(windows) {
-                        ("cmd", vec!["/C", script.as_str()])
-                    } else {
-                        ("sh", vec!["-c", script.as_str()])
-                    }
+            let command = match shell {
+                ShellKind::Default if cfg!(windows) => cmd_command(script),
+                ShellKind::Cmd => cmd_command(script),
+                ShellKind::Default | ShellKind::PosixSh => {
+                    let mut command = Command::new("sh");
+                    command.args(["-c", script]);
+                    command
                 }
-                ShellKind::PosixSh => ("sh", vec!["-c", script.as_str()]),
-                ShellKind::Cmd => ("cmd", vec!["/C", script.as_str()]),
-                ShellKind::PowerShell => ("powershell", vec!["-Command", script.as_str()]),
+                ShellKind::PowerShell => {
+                    let mut command = Command::new("powershell");
+                    command
+                        .arg("-Command")
+                        .arg(format!("{script}{POWERSHELL_EXIT_EPILOGUE}"));
+                    command
+                }
             };
-            let mut cmd = Command::new(program);
-            cmd.args(args);
-            for (key, value) in env {
-                cmd.env(key, value);
-            }
-            cmd
+            (command, env)
         }
+    };
+    for variable in REPOSITORY_GIT_VARIABLES {
+        command.env_remove(variable);
     }
+    // The operator's explicit variables win over the removals above.
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+}
+
+/// Build a `cmd.exe` invocation that runs `script` verbatim.
+///
+/// `Command::arg` escapes embedded double quotes as `\"`, which cmd.exe does
+/// not understand. With `/S`, cmd strips exactly the outer quote pair and
+/// leaves the rest of the line alone, so nothing inside it may be escaped.
+fn cmd_command(script: &str) -> Command {
+    let mut command = Command::new("cmd");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.raw_arg(format!("/S /C \"{script}\""));
+    }
+    #[cfg(not(windows))]
+    command.args(["/C", script]);
+    command
 }
 
 pub fn classify(
@@ -1986,6 +2060,105 @@ mod tests {
         }
     }
 
+    /// The script must reach cmd.exe verbatim: MSVCRT-style escaping turns
+    /// `"` into `\"`, which cmd.exe treats as different text.
+    #[cfg(windows)]
+    #[test]
+    fn cmd_scripts_preserve_double_quotes() -> std::result::Result<(), Box<dyn Error>> {
+        let tmp_dir = tempfile::tempdir()?;
+        std::fs::write(tmp_dir.path().join("my file.txt"), "foo bar\r\n")?;
+        let checkout = CheckedOutRevision {
+            commit: CommitId("abc993".to_string()),
+            path: tmp_dir.path().to_path_buf(),
+        };
+        for shell in [ShellKind::Default, ShellKind::Cmd] {
+            for (script, expected) in [
+                (r#"if exist "my file.txt" (exit 0) else (exit 1)"#, 0),
+                (r#"if exist "no file.txt" (exit 0) else (exit 1)"#, 1),
+                (r#"findstr /C:"foo bar" "my file.txt""#, 0),
+                (r#""findstr" /C:"foo baz" "my file.txt""#, 1),
+                (r#"if exist "my file.txt" exit 125"#, 125),
+                ("exit 7", 7),
+            ] {
+                let probe = ProbeSpec::Shell {
+                    kind: ProbeKind::Custom,
+                    shell,
+                    script: script.to_string(),
+                    env: vec![],
+                    timeout_seconds: 60,
+                };
+                let obs = ExecProbeAdapter.run(&checkout, &probe)?;
+                assert_eq!(
+                    obs.exit_code,
+                    Some(expected),
+                    "{shell:?} {script}: stdout={:?} stderr={:?}",
+                    obs.stdout,
+                    obs.stderr
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// `powershell -Command` reports 1 for any failed native command, so the
+    /// skip code 125 used to be recorded as a failure.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_propagates_native_exit_codes() -> std::result::Result<(), Box<dyn Error>> {
+        let tmp_dir = tempfile::tempdir()?;
+        let checkout = CheckedOutRevision {
+            commit: CommitId("abc992".to_string()),
+            path: tmp_dir.path().to_path_buf(),
+        };
+        for (script, code, class) in [
+            ("cmd /c exit 125", 125, ObservationClass::Skip),
+            ("cmd /c exit 125 # untestable", 125, ObservationClass::Skip),
+            ("exit 125", 125, ObservationClass::Skip),
+            ("cmd /c exit 7", 7, ObservationClass::Fail),
+            ("cmd /c exit 0", 0, ObservationClass::Pass),
+            ("cmd /c exit 3; 'recovered'", 0, ObservationClass::Pass),
+            ("Get-Item no-such-file", 1, ObservationClass::Fail),
+            ("throw 'broken'", 1, ObservationClass::Fail),
+        ] {
+            let probe = ProbeSpec::Shell {
+                kind: ProbeKind::Custom,
+                shell: ShellKind::PowerShell,
+                script: script.to_string(),
+                env: vec![],
+                timeout_seconds: 60,
+            };
+            let obs = ExecProbeAdapter.run(&checkout, &probe)?;
+            assert_eq!(
+                (obs.exit_code, obs.class),
+                (Some(code), class),
+                "{script}: stderr={:?}",
+                obs.stderr
+            );
+            assert!(
+                !obs.probe_command.contains("LASTEXITCODE"),
+                "the recorded command must stay the operator's own script"
+            );
+        }
+
+        // Exit-code propagation must not discard formatted output that is
+        // still pending when the script ends.
+        let probe = ProbeSpec::Shell {
+            kind: ProbeKind::Custom,
+            shell: ShellKind::PowerShell,
+            script: "[pscustomobject]@{ reason = 'pending-marker' }; cmd /c exit 125".to_string(),
+            env: vec![],
+            timeout_seconds: 60,
+        };
+        let obs = ExecProbeAdapter.run(&checkout, &probe)?;
+        assert_eq!(obs.class, ObservationClass::Skip);
+        assert!(
+            obs.stdout.contains("pending-marker"),
+            "got: {:?}",
+            obs.stdout
+        );
+        Ok(())
+    }
+
     /// Native containment must actually be established. The previous
     /// regression here was invisible to timeout tests: a rejected job
     /// buffer silently fell back to `taskkill`, so every behavioral test
@@ -2137,5 +2310,48 @@ mod tests {
             settled, later,
             "taskkill fallback failed to contain the timed-out probe's descendant tree"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod network_path_tests {
+    use super::*;
+    use faultline_codes::ProbeKind;
+    use faultline_types::CommitId;
+
+    #[test]
+    fn cmd_predicates_are_rejected_in_network_checkouts() {
+        for (path, shell, rejected) in [
+            (r"\\server\share\repo", ShellKind::Default, true),
+            (r"\\server\share\repo", ShellKind::Cmd, true),
+            (r"\\?\UNC\server\share\repo", ShellKind::Cmd, true),
+            (r"\\server\share\repo", ShellKind::PowerShell, false),
+            (r"C:\repo", ShellKind::Cmd, false),
+        ] {
+            let checkout = CheckedOutRevision {
+                commit: CommitId("abc".into()),
+                path: path.into(),
+            };
+            let probe = ProbeSpec::Shell {
+                kind: ProbeKind::Test,
+                shell,
+                script: "exit 0".into(),
+                env: vec![],
+                timeout_seconds: 5,
+            };
+            // Stop before anything is started, so no network path is needed.
+            let result = ExecProbeAdapter.run_with_limit(
+                &checkout,
+                &probe,
+                DEFAULT_TRUNCATION_LIMIT,
+                |_, _, _| Err(FaultlineError::Probe("started".into())),
+            );
+            let message = result.err().map(|err| err.to_string()).unwrap_or_default();
+            assert_eq!(
+                message.contains("network directory"),
+                rejected,
+                "{shell:?} in {path}: {message}"
+            );
+        }
     }
 }

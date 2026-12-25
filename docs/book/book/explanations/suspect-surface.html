@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -187,11 +187,11 @@
 </thead>
 <tbody>
 <tr><td>Base (every file)</td><td>100</td></tr>
-<tr><td>Execution surface (workflow, build.rs, shell script)</td><td>+200</td></tr>
+<tr><td>Execution surface (GitHub workflow, <code>build.rs</code>, <code>.sh</code> file, or anything under top-level <code>scripts/</code>)</td><td>+200</td></tr>
 <tr><td>Deleted file</td><td>+150</td></tr>
 <tr><td>Renamed file</td><td>+100</td></tr>
-<tr><td>Source file (.rs, .py, .js, etc.)</td><td>+50</td></tr>
-<tr><td>Test file</td><td>+25</td></tr>
+<tr><td>Source file (under a <code>src/</code> directory)</td><td>+50</td></tr>
+<tr><td>Test file (under a <code>tests/</code> directory)</td><td>+25</td></tr>
 </tbody>
 </table>
 </div>
@@ -208,39 +208,41 @@
 <h2 id="determinism"><a class="header" href="#determinism">Determinism</a></h2>
 <p>The ranking algorithm is deterministic: identical inputs always produce identical output. Ties are broken by ascending lexicographic path order. This means results are reproducible across runs and machines.</p>
 <h2 id="surface-kind-classification"><a class="header" href="#surface-kind-classification">Surface kind classification</a></h2>
-<p>Each file is classified using the existing <code>surface_kind()</code> function from <code>faultline-surface</code>:</p>
+<p>Each file is classified by its path alone, using the <code>surface_kind()</code> function in <code>faultline-surface</code>. The first matching row applies:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Kind</th><th>Examples</th></tr>
+<tr><th>Kind</th><th>Rule</th></tr>
 </thead>
 <tbody>
-<tr><td><code>source</code></td><td><code>.rs</code>, <code>.py</code>, <code>.js</code>, <code>.go</code>, <code>.java</code></td></tr>
-<tr><td><code>tests</code></td><td>Files in <code>tests/</code>, <code>test_*.py</code>, <code>*_test.go</code></td></tr>
-<tr><td><code>scripts</code></td><td><code>.sh</code>, <code>.bash</code>, <code>.ps1</code></td></tr>
-<tr><td><code>workflows</code></td><td><code>.github/workflows/*.yml</code></td></tr>
-<tr><td><code>build-script</code></td><td><code>build.rs</code>, <code>Makefile</code>, <code>CMakeLists.txt</code></td></tr>
-<tr><td><code>docs</code></td><td><code>.md</code>, <code>.rst</code>, <code>.txt</code> in doc directories</td></tr>
-<tr><td><code>lockfile</code></td><td><code>Cargo.lock</code>, <code>package-lock.json</code>, <code>yarn.lock</code></td></tr>
-<tr><td><code>other</code></td><td>Everything else</td></tr>
+<tr><td><code>lockfile</code></td><td>Named <code>Cargo.lock</code>, <code>package-lock.json</code>, <code>yarn.lock</code>, <code>pnpm-lock.yaml</code>, <code>Gemfile.lock</code>, <code>poetry.lock</code>, or <code>composer.lock</code></td></tr>
+<tr><td><code>workflows</code></td><td>Under <code>.github/workflows/</code></td></tr>
+<tr><td><code>build-script</code></td><td>Named <code>build.rs</code></td></tr>
+<tr><td><code>tests</code></td><td>Under a <code>tests/</code> directory at any level</td></tr>
+<tr><td><code>benchmarks</code></td><td>Under a <code>benches/</code> directory at any level</td></tr>
+<tr><td><code>scripts</code></td><td>Under the top-level <code>scripts/</code> directory, or ending in <code>.sh</code></td></tr>
+<tr><td><code>source</code></td><td>Under a <code>src/</code> directory at any level</td></tr>
+<tr><td><code>docs</code></td><td>Under the top-level <code>docs/</code> directory, or ending in <code>.md</code></td></tr>
+<tr><td><code>migrations</code></td><td>Path contains <code>migration</code></td></tr>
+<tr><td><code>other</code></td><td>Everything else, including <code>Makefile</code>, <code>CMakeLists.txt</code>, <code>.ps1</code> files, and source files outside a <code>src/</code> directory</td></tr>
 </tbody>
 </table>
 </div>
-<p>The <code>is_execution_surface</code> flag is <code>true</code> for workflows, scripts, and build scripts.</p>
+<p>The <code>is_execution_surface</code> flag is checked separately. It is <code>true</code> for files under <code>.github/workflows/</code>, files named <code>build.rs</code>, files under the top-level <code>scripts/</code> directory, and files ending in <code>.sh</code>. A shell script under <code>tests/</code> therefore has the kind <code>tests</code> and is also an execution surface.</p>
 <h2 id="owner-hints"><a class="header" href="#owner-hints">Owner hints</a></h2>
 <p>Each suspect entry includes an optional <code>owner_hint</code> — a suggested person or team to contact about the file. Owner hints are derived from two sources, in priority order:</p>
 <ol>
 <li>
-<p><strong>CODEOWNERS file</strong> — If a <code>.github/CODEOWNERS</code> or <code>CODEOWNERS</code> file exists in the repository root, faultline parses it and matches each changed path against the patterns. The first matching owner is used.</p>
+<p><strong>CODEOWNERS file</strong> — If <code>.github/CODEOWNERS</code> or, failing that, a root <code>CODEOWNERS</code> file exists in the repository’s working tree, faultline parses it and matches each changed path against the patterns. The last matching rule wins, as on GitHub; if that rule lists several owners, the first one is shown. A path that no rule matches has no hint.</p>
 </li>
 <li>
-<p><strong>Git-blame frequency</strong> — If no CODEOWNERS file exists, faultline falls back to git-blame heuristics: for each changed file, it finds the most-frequent committer in the last 90 days.</p>
+<p><strong>Author frequency</strong> — If no CODEOWNERS file exists, faultline uses <code>git log</code>: for each changed file, it finds the most frequent commit author in the last 90 days. Ties are broken by name.</p>
 </li>
 </ol>
 <p>If neither source produces an owner, the <code>owner_hint</code> is <code>null</code>.</p>
 <h2 id="where-the-data-lives"><a class="header" href="#where-the-data-lives">Where the data lives</a></h2>
 <p>The suspect surface is stored in the <code>AnalysisReport</code> as a <code>suspect_surface</code> array. Each entry is a <code>SuspectEntry</code> with fields: <code>path</code>, <code>priority_score</code>, <code>surface_kind</code>, <code>change_status</code>, <code>is_execution_surface</code>, and <code>owner_hint</code>.</p>
-<p>The HTML report renders the suspect surface as a prioritized list with visual distinction for execution surfaces. The Markdown dossier includes the top 10 entries. The JSON artifact includes the full array.</p>
+<p>The HTML report renders the suspect surface as a prioritized list with visual distinction for execution surfaces. The Markdown dossier includes the top 10 entries and says when others are left out. The JSON artifact includes the full array.</p>
 <h2 id="relationship-to-surfacesummary"><a class="header" href="#relationship-to-surfacesummary">Relationship to SurfaceSummary</a></h2>
 <p>The existing <code>SurfaceSummary</code> provides coarse bucketing (counts of source, test, doc, etc. files). The suspect surface is a complementary, finer-grained view that ranks individual files by investigation priority. Both are included in the report.</p>
 

@@ -10,12 +10,12 @@ Each crate tier has specific verification techniques assigned. The full matrix i
 
 ### Domain Crates (pure logic, no I/O)
 
-| Crate | Property | Unit | Mutation |
-|-------|----------|------|----------|
-| `faultline-codes` | ✓ (via types) | ✓ | — |
-| `faultline-types` | ✓ | ✓ | — |
-| `faultline-localization` | ✓ | ✓ | ✓ |
-| `faultline-surface` | ✓ | ✓ | ✓ |
+| Crate | Property | Unit | Fuzz | Mutation |
+|-------|----------|------|------|----------|
+| `faultline-codes` | ✓ (via types) | ✓ (via types) | — | — |
+| `faultline-types` | ✓ | ✓ | ✓ | — |
+| `faultline-localization` | ✓ | ✓ | — | ✓ |
+| `faultline-surface` | ✓ | ✓ | — | ✓ |
 
 Domain property tests run against pure logic with no I/O. Minimum 100 cases per property.
 
@@ -23,28 +23,32 @@ Domain property tests run against pure logic with no I/O. Minimum 100 cases per 
 
 | Crate | Property | Unit | Golden | Fuzz | Mutation |
 |-------|----------|------|--------|------|----------|
-| `faultline-git` | ✓ | ✓ | — | ✓ | ✓ |
+| `faultline-git` | ✓ | ✓ | — | — | ✓ |
 | `faultline-probe-exec` | ✓ | ✓ | — | — | ✓ |
-| `faultline-store` | ✓ | ✓ | — | ✓ | ✓ |
-| `faultline-render` | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `faultline-sarif` | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `faultline-junit` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `faultline-store` | ✓ | ✓ | — | — | ✓ |
+| `faultline-render` | ✓ | ✓ | ✓ | — | ✓ |
+| `faultline-sarif` | ✓ | ✓ | — | ✓ | ✓ |
+| `faultline-junit` | ✓ | ✓ | — | ✓ | ✓ |
 
 Adapter property tests may use `tempfile` for filesystem isolation.
 
-### App, Entry, and Tooling Crates
+### App, Entry, Testing, and Tooling Crates
 
 | Crate | Property | Unit | Golden | Mutation | Smoke |
 |-------|----------|------|--------|----------|-------|
 | `faultline-app` | ✓ | ✓ | — | ✓ | — |
+| `faultline-queue` | — | ✓ (via `faultline-qual` and CLI tests) | — | — | — |
 | `faultline-rs` | ✓ | ✓ | ✓ | — | ✓ |
-| `xtask` | — | ✓ | — | — | — |
+| `faultline-loader` | ✓ | ✓ | — | — | — |
+| `faultline-fixtures` | ✓ | ✓ | — | — | — |
+| `faultline-qual` | — | ✓ (live qualification runs) | — | — | — |
+| `xtask` | ✓ | ✓ | — | — | — |
 
 ## Running CI Tiers Locally
 
 ### ci-fast (every push)
 
-Runs formatting check, linting, and the full test suite — the three core checks:
+Runs the formatting check, linting, the policy gates, and the test suite:
 
 ```bash
 cargo xtask ci-fast
@@ -52,21 +56,19 @@ cargo xtask ci-fast
 just ci
 ```
 
-Core checks:
+Checks, in order, stopping on first failure:
 1. `cargo fmt --check`
-2. `cargo clippy --workspace -- -D warnings`
-3. `cargo test --workspace`
+2. `cargo clippy --workspace`. Deny-level lints fail the build. Warn-level lints, including the panic family, are staged and do not; `check-no-panic-family` is the blocking gate for panic-family calls.
+3. `cargo xtask check-lint-policy` — workspace lint posture vs. `policy/clippy-lints.toml`
+4. `cargo xtask check-no-panic-family` — panic-family findings vs. `policy/no-panic-allowlist.toml`
+5. `cargo xtask check-file-policy` — non-Rust files vs. `policy/non-rust-allowlist.toml`
+6. `cargo nextest run --workspace --exclude xtask`, or `cargo test --workspace --exclude xtask` if `cargo-nextest` is not installed. Windows cannot relink the running `xtask.exe`, so `xtask`'s own tests run in ci-full.
 
-Additionally, ci-fast runs policy gates in sequence, stopping on first failure:
-4. `cargo xtask check-lint-policy` — workspace lint posture vs. `policy/clippy-lints.toml`
-5. `cargo xtask check-no-panic-family` — panic-family findings vs. `policy/no-panic-allowlist.toml`
-6. `cargo xtask check-file-policy` — non-Rust files vs. `policy/non-rust-allowlist.toml`
-
-Note: `cargo test` uses `cargo-nextest` if installed, falls back to `cargo test`.
+The CI Fast workflow also lints the GitHub Actions workflows and runs the merge-queue adapter's Python tests before `ci-fast`.
 
 Target time: under 5 minutes.
 
-The three policy gates live under [docs/CLIPPY_POLICY.md](docs/CLIPPY_POLICY.md), [docs/NO_PANIC_POLICY.md](docs/NO_PANIC_POLICY.md), and [docs/FILE_POLICY.md](docs/FILE_POLICY.md). The source-of-truth files are in [policy/](policy/).
+The three policy gates are documented in [docs/CLIPPY_POLICY.md](docs/CLIPPY_POLICY.md), [docs/NO_PANIC_POLICY.md](docs/NO_PANIC_POLICY.md), and [docs/FILE_POLICY.md](docs/FILE_POLICY.md). The source-of-truth files are in [policy/](policy/).
 
 #### Known issues on Windows
 
@@ -96,8 +98,8 @@ cargo run -q -p xtask -- check-no-panic-family
 cargo run -q -p xtask -- check-file-policy
 ```
 
-If `cmd.exe` must be used, capture the exit code with `call echo` and doubled
-percents: `cmd /c "cargo run -q -p xtask -- ci-fast & call echo %%errorlevel%%"`.
+If `cmd.exe` must be used, capture the exit code with `call echo` and an
+escaped percent: `cmd /c "cargo run -q -p xtask -- ci-fast & call echo %^errorlevel%"`.
 
 ### Fallible test helpers
 
@@ -116,13 +118,12 @@ fn parses_valid_input() -> Result<(), anyhow::Error> {
 }
 ```
 
-Each helper short-circuits via `?` on failure with a caller-supplied
-message. A test using these does not contribute to the no-panic
+On failure each helper returns an error with the supplied message. A test using these does not contribute to the no-panic
 allowlist.
 
 ### ci-full (pull requests)
 
-Runs ci-fast plus golden artifact checks and JSON Schema drift detection:
+Runs the same formatting, clippy, and policy gates as ci-fast, then the full test suite with snapshot detection, then the schema and scenario checks:
 
 ```bash
 cargo xtask ci-full
@@ -130,24 +131,31 @@ cargo xtask ci-full
 just ci-full
 ```
 
-Additional checks beyond ci-fast:
-- Golden/snapshot test verification (via `insta`)
-- JSON Schema drift detection against `schemas/analysis-report.schema.json`
+After the static gates it runs:
+- `cargo insta test --workspace`, which runs every test once and fails on a changed snapshot. On Windows `xtask` is excluded there and tested in a separate target directory (`target/xtask-self-test`).
+- JSON Schema drift detection for `schemas/analysis-report.schema.json` and the three queue schemas
+- The scenario atlas check (`cargo xtask check-scenarios`)
+
+Requires `cargo-insta`.
+
+The CI Full workflow also runs the release-workflow and merge-queue adapter tests, `cargo xtask release-compat`, and the RIPR evidence commands described in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 Target time: under 10 minutes.
 
-### ci-extended (manual / release branches)
+### ci-extended (manual only)
 
-Mutation testing and supply-chain checks, run manually or on release branches:
+Supply-chain checks followed by mutation testing. The workflow starts only by manual dispatch, because known surviving mutants make its mutation step fail:
 
 ```bash
-cargo xtask mutants        # or: just mutants
 cargo xtask release-check  # or: just release-check
+cargo xtask mutants        # or: just mutants
 ```
 
 This tier covers:
-- Mutation testing via `cargo-mutants`
 - Supply-chain checks: `cargo-deny`, `cargo-audit`, `cargo-semver-checks`
+- Mutation testing via `cargo-mutants`
+
+Pushes to `main` and `release/**` and the release tags get the supply-chain checks from the Release Check workflow (`.github/workflows/release.yml`).
 
 Requires external tools: `cargo-mutants`, `cargo-deny`, `cargo-audit`, `cargo-semver-checks`. The xtask will tell you what to install if anything is missing.
 
@@ -182,7 +190,7 @@ Requires external tools: `cargo-mutants`, `cargo-deny`, `cargo-audit`, `cargo-se
 
 5. Add an entry to [docs/scenarios/scenario_index.md](docs/scenarios/scenario_index.md) with the scenario name, problem description, generator, crate, and invariant.
 
-6. Run `cargo test -p <crate>` to verify, then `cargo xtask ci-fast` for the full suite.
+6. Run `cargo test -p <crate>` to verify, then `cargo xtask ci-fast` for the workspace and `cargo xtask check-scenarios` for the atlas entry.
 
 ## How to Add a New Fixture Scenario
 
@@ -190,9 +198,7 @@ Requires external tools: `cargo-mutants`, `cargo-deny`, `cargo-audit`, `cargo-se
    ```rust
    use faultline_fixtures::RevisionSequenceBuilder;
 
-   let seq = RevisionSequenceBuilder::new()
-       .with_commits(5)
-       .build();
+   let seq = RevisionSequenceBuilder::exact_boundary(5);
    ```
 
 2. Write the test as a `#[test]` function in the crate's `tests/` directory or inline `#[cfg(test)]` module.
@@ -201,7 +207,15 @@ Requires external tools: `cargo-mutants`, `cargo-deny`, `cargo-audit`, `cargo-se
 
 4. If the scenario maps to a requirement, update [docs/scenarios/behavior_map.md](docs/scenarios/behavior_map.md).
 
-5. Run `cargo xtask ci-fast` to verify.
+5. Run `cargo xtask ci-fast` and `cargo xtask check-scenarios` to verify.
+
+<a id="scenario-atlas"></a>
+
+## Scenario Atlas Check
+
+`cargo xtask check-scenarios` (part of ci-full) compares [docs/scenarios/scenario_index.md](docs/scenarios/scenario_index.md) with the tests in the workspace. Add a row for each test it reports as missing and remove the rows it reports as stale.
+
+<a id="golden-tests"></a>
 
 ## How to Update Golden Artifacts
 
@@ -256,7 +270,7 @@ cargo xtask mutants --crate faultline-localization
 just mutants
 ```
 
-This runs `cargo mutants` against all configured crates (or a single crate with `--crate`). Surviving mutants indicate gaps in test coverage.
+Without `--crate` this passes `mutants.toml` to `cargo mutants` and covers the crates above. With `--crate` it mutates that crate and ignores `mutants.toml`. Surviving mutants indicate gaps in test coverage.
 
 Requires `cargo-mutants`:
 ```bash
@@ -265,14 +279,18 @@ cargo install cargo-mutants
 
 ## How to Run Fuzz Tests
 
-Fuzz testing exercises deserialization and parsing paths with arbitrary input. Currently configured targets:
+Fuzz testing exercises deserialization and export paths with arbitrary input. These targets call shipped code:
 - `fuzz_analysis_report` — `AnalysisReport` JSON deserialization in `faultline-types`
-- `fuzz_git_diff_parse` — Git adapter diff output parsing
-- `fuzz_store_json` — store JSON deserialization with malformed input
-- `fuzz_html_escape` — renderer HTML escaping with adversarial strings
-- `fuzz_cli_args` — CLI argument parsing via clap
+- `fuzz_store_json` — deserialization of `observations.json` content into the `faultline-types` observation type (the store crate itself is not called)
 - `fuzz_sarif_export` — SARIF serialization with arbitrary reports
 - `fuzz_junit_export` — JUnit serialization with arbitrary reports
+
+Three more targets are standalone models. They call no faultline code, so a clean run says nothing about the shipped crates:
+- `fuzz_git_diff_parse` — line-based `git diff --name-status` splitting
+- `fuzz_html_escape` — HTML escaping
+- `fuzz_cli_args` — argument splitting
+
+`cargo xtask fuzz` runs only `fuzz_analysis_report`:
 
 ```bash
 cargo xtask fuzz --duration 60
@@ -280,14 +298,21 @@ cargo xtask fuzz --duration 60
 just fuzz 60
 ```
 
-Default duration is 60 seconds. Requires `cargo-fuzz`:
+Run any other target directly:
+```bash
+cargo fuzz run fuzz_sarif_export -- -max_total_time=60
+```
+
+Default duration is 60 seconds. Requires a nightly toolchain and `cargo-fuzz`:
 ```bash
 cargo install cargo-fuzz
 ```
 
+<a id="schema-checks"></a>
+
 ## Updating the JSON Schema
 
-If you change any type transitively referenced by `AnalysisReport`, regenerate the schema:
+If you change any type transitively referenced by `AnalysisReport` or by the queue request, report, or verification types, regenerate the schemas:
 
 ```bash
 cargo xtask generate-schema

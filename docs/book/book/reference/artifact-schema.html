@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -182,7 +182,7 @@
 <pre><code class="language-bash">cargo xtask generate-schema
 </code></pre>
 <h2 id="schema-version"><a class="header" href="#schema-version">Schema version</a></h2>
-<p>The <code>schema_version</code> field in <code>AnalysisReport</code> tracks the contract version. The current version is <code>0.1.0</code>. Breaking changes to the report structure require a version bump.</p>
+<p>The <code>schema_version</code> field in <code>AnalysisReport</code> tracks the contract version. The current version is <code>0.4.0</code>. Breaking changes to the report structure require a version bump.</p>
 <h2 id="top-level-structure"><a class="header" href="#top-level-structure">Top-level structure</a></h2>
 <p>The <code>AnalysisReport</code> object contains:</p>
 <div class="table-wrapper">
@@ -192,7 +192,7 @@
 </thead>
 <tbody>
 <tr><td><code>run_id</code></td><td>string</td><td>Unique identifier for this analysis run</td></tr>
-<tr><td><code>schema_version</code></td><td>string</td><td>Schema contract version (default <code>"0.1.0"</code>)</td></tr>
+<tr><td><code>schema_version</code></td><td>string</td><td>Schema contract version (default <code>"0.4.0"</code>)</td></tr>
 <tr><td><code>created_at_epoch_seconds</code></td><td>integer</td><td>Unix timestamp of report creation</td></tr>
 <tr><td><code>request</code></td><td><code>AnalysisRequest</code></td><td>The original analysis parameters</td></tr>
 <tr><td><code>sequence</code></td><td><code>RevisionSequence</code></td><td>The commit sequence that was searched</td></tr>
@@ -200,6 +200,9 @@
 <tr><td><code>outcome</code></td><td><code>LocalizationOutcome</code></td><td>The localization result (FirstBad, SuspectWindow, or Inconclusive)</td></tr>
 <tr><td><code>changed_paths</code></td><td>array of <code>PathChange</code></td><td>Files changed in the regression window</td></tr>
 <tr><td><code>surface</code></td><td><code>SurfaceSummary</code></td><td>Coarse subsystem bucketing of changed paths</td></tr>
+<tr><td><code>suspect_surface</code></td><td>array of <code>SuspectEntry</code></td><td>Changed files ranked by investigation priority; see <a href="../explanations/suspect-surface.html">How Suspect Surface Ranking Works</a></td></tr>
+<tr><td><code>reproduction_capsules</code></td><td>array of <code>ReproductionCapsule</code></td><td>Commit, predicate, environment, working directory, and timeout for each probed commit</td></tr>
+<tr><td><code>provenance</code></td><td><code>ArtifactProvenance</code> or null</td><td>Which redaction was applied: <code>redaction_policy</code>, <code>env_values_redacted</code>, <code>output_scrubbed</code>, <code>artifact_source</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -207,10 +210,18 @@
 <h3 id="localizationoutcome"><a class="header" href="#localizationoutcome">LocalizationOutcome</a></h3>
 <p>A tagged union with three variants:</p>
 <ul>
-<li><strong>FirstBad</strong> — <code>last_good</code>, <code>first_bad</code> (CommitId), <code>confidence</code></li>
+<li><strong>FirstBad</strong> — <code>last_good</code>, <code>first_bad</code> (CommitId), <code>confidence</code>, <code>basis</code> (BoundaryBasis)</li>
 <li><strong>SuspectWindow</strong> — <code>lower_bound_exclusive</code>, <code>upper_bound_inclusive</code> (CommitId), <code>confidence</code>, <code>reasons</code> (array of AmbiguityReason)</li>
 <li><strong>Inconclusive</strong> — <code>reasons</code> (array of AmbiguityReason)</li>
 </ul>
+<h3 id="boundarybasis"><a class="header" href="#boundarybasis">BoundaryBasis</a></h3>
+<p>States what a <code>FirstBad</code> result was checked against. It has one of three forms:</p>
+<ul>
+<li><code>{"observed_adjacent": {"unexamined": N}}</code> — only the boundary search ran; <code>N</code> commits in the range were never probed</li>
+<li><code>{"sampled_no_contradiction": {"probed": P, "unexamined": N}}</code> — <code>P</code> verification probes found no contradiction; <code>N</code> commits remain unprobed</li>
+<li><code>"exhaustive"</code> — every commit in the range was probed</li>
+</ul>
+<p>See <a href="../explanations/localization.html#what-a-firstbad-claim-rests-on">What a <code>FirstBad</code> claim rests on</a>.</p>
 <h3 id="probeobservation"><a class="header" href="#probeobservation">ProbeObservation</a></h3>
 <div class="table-wrapper">
 <table>
@@ -221,10 +232,15 @@
 <tr><td><code>commit</code></td><td>string</td><td>The commit hash that was probed</td></tr>
 <tr><td><code>class</code></td><td>string</td><td>Observation class: <code>Pass</code>, <code>Fail</code>, <code>Skip</code>, <code>Indeterminate</code></td></tr>
 <tr><td><code>kind</code></td><td>string</td><td>Probe kind: <code>Build</code>, <code>Test</code>, <code>Lint</code>, <code>PerfThreshold</code>, <code>Custom</code></td></tr>
-<tr><td><code>exit_code</code></td><td>integer or null</td><td>Process exit code</td></tr>
+<tr><td><code>exit_code</code></td><td>integer or null</td><td>Process exit code; null if there was none</td></tr>
+<tr><td><code>signal_number</code></td><td>integer or null</td><td>Signal that ended the process, on Unix</td></tr>
 <tr><td><code>timed_out</code></td><td>boolean</td><td>Whether the probe timed out</td></tr>
-<tr><td><code>duration_ms</code></td><td>integer</td><td>Probe execution time in milliseconds</td></tr>
+<tr><td><code>duration_ms</code></td><td>integer</td><td>Probe time in milliseconds, including cleanup after a timeout</td></tr>
+<tr><td><code>stdout</code>, <code>stderr</code></td><td>string</td><td>Captured output, cut at 64 KiB per stream and then marked <code>[truncated]</code></td></tr>
+<tr><td><code>probe_command</code></td><td>string</td><td>The predicate as displayed, including its shell</td></tr>
+<tr><td><code>working_dir</code></td><td>string</td><td>The temporary checkout the probe ran in</td></tr>
 <tr><td><code>sequence_index</code></td><td>integer</td><td>Order in which this probe was executed</td></tr>
+<tr><td><code>flake_signal</code></td><td><code>FlakeSignal</code> or null</td><td>Result counts across attempts; present only with <code>--retries</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -235,18 +251,38 @@
 <tr><th>Field</th><th>Type</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>score</code></td><td>integer (0–100)</td><td>Numeric confidence score</td></tr>
-<tr><td><code>label</code></td><td>string</td><td>Human-readable label: <code>high</code>, <code>medium</code>, <code>low</code></td></tr>
+<tr><td><code>score</code></td><td>integer</td><td><code>95</code>, <code>65</code>, or <code>25</code></td></tr>
+<tr><td><code>label</code></td><td>string</td><td>Matching label: <code>high</code>, <code>medium</code>, or <code>low</code></td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="validation"><a class="header" href="#validation">Validation</a></h2>
 <p>To validate a report against the schema programmatically, use any JSON Schema draft-07 validator with the schema file.</p>
+<h2 id="queue-artifacts"><a class="header" href="#queue-artifacts">Queue artifacts</a></h2>
+<p>The merge-queue interface has separate versioned contracts, also generated by
+<code>cargo xtask generate-schema</code> and checked for drift by <code>cargo xtask ci-full</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Artifact</th><th>Schema</th><th>Version</th></tr>
+</thead>
+<tbody>
+<tr><td>Queue manifest (<code>QueueDiagnosisRequest</code>)</td><td><a href="../../../../schemas/queue-diagnosis-request.schema.json"><code>schemas/queue-diagnosis-request.schema.json</code></a></td><td><code>0.1.0</code></td></tr>
+<tr><td>Recovery report (<code>RecoveryReport</code>)</td><td><a href="../../../../schemas/queue-recovery-report.schema.json"><code>schemas/queue-recovery-report.schema.json</code></a></td><td><code>0.2.0</code></td></tr>
+<tr><td>Recovery verification artifact</td><td><a href="../../../../schemas/queue-recovery-verification.schema.json"><code>schemas/queue-recovery-verification.schema.json</code></a></td><td><code>0.2.0</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>faultline-rs queue diagnose</code> writes a <code>RecoveryReport</code>, including diagnosis
+fidelity/reproduction evidence, findings, experiments, plan, verification,
+outcome, accounting breakdown, and comparison baselines. <code>faultline-rs queue verify</code> writes a <code>RecoveryVerificationArtifact</code> and fails closed on stale
+evidence. Queue artifacts never authorize a queue mutation or PR action.</p>
 <h2 id="export-formats"><a class="header" href="#export-formats">Export formats</a></h2>
 <p>Faultline also supports exporting reports to:</p>
 <ul>
-<li><strong>SARIF v2.1.0</strong> — via <code>faultline-sarif</code> crate (<code>to_sarif(&amp;report)</code>)</li>
-<li><strong>JUnit XML</strong> — via <code>faultline-junit</code> crate (<code>to_junit_xml(&amp;report)</code>)</li>
+<li><strong>SARIF v2.1.0</strong> — <code>faultline-rs bundle --include-sarif</code>, or <code>to_sarif(&amp;report, &amp;RedactionPolicy::default_safe())</code> from the <code>faultline-sarif</code> crate</li>
+<li><strong>JUnit XML</strong> — <code>faultline-rs bundle --include-junit</code>, or <code>to_junit_xml(&amp;report, &amp;RedactionPolicy::default_safe())</code> from the <code>faultline-junit</code> crate</li>
+<li><strong>Markdown</strong> — <code>faultline-rs export-markdown</code>, or <code>--markdown</code> on a run</li>
 </ul>
 
                     </main>

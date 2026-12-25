@@ -124,8 +124,14 @@ impl<'a> FaultlineApp<'a> {
                 FaultlineError::Domain("cached sequence_index overflow".to_string())
             })?
         };
+        // The run is keyed by the revision text, so after a branch or `HEAD~N`
+        // moves the cache can hold commits outside the current range. They say
+        // nothing about this search, but stay in the store because the ref may
+        // move back.
         for observation in cached {
-            session.record(observation)?;
+            if sequence.revisions.contains(&observation.commit) {
+                session.record(observation)?;
+            }
         }
 
         self.ensure_boundary(
@@ -151,33 +157,31 @@ impl<'a> FaultlineApp<'a> {
         let max_probes = session.max_probes();
         let retries = request.policy.flake_policy.retries;
 
-        while probe_count < max_probes {
-            let Some(commit) = session.next_probe() else {
-                break;
-            };
-            self.probe_and_record(
-                &run,
-                &request,
-                &mut session,
-                &commit,
-                &mut next_sequence_index,
-                retries,
-            )?;
-            probe_count += 1;
-        }
+        self.narrow(
+            &run,
+            &request,
+            &mut session,
+            &mut next_sequence_index,
+            &mut probe_count,
+        )?;
 
         // Optional escalation: the cheap search stops at the first adjacent
         // pass/fail pair, so a regression repaired later in the queue is
         // invisible. Sample mode spends a bounded number of extra probes in
         // the unobserved tail; exhaustive mode covers every unobserved
-        // revision in the sequence (prefix and tail). Any observed
-        // contradiction stops verification early because the outcome becomes
-        // an explicit non-monotonic window rather than `FirstBad`.
+        // revision in the sequence (prefix and tail). An observed
+        // contradiction stops sampling, because the outcome can no longer be
+        // `FirstBad`. It also raises the pass boundary, so narrowing resumes
+        // within `max_probes` to close the new gap; otherwise the outcome
+        // would be `Inconclusive` instead of a non-monotonic window.
         let mut verification_probes = 0u32;
         match request.policy.monotonicity {
             faultline_types::MonotonicityCheck::Off => {}
             faultline_types::MonotonicityCheck::Sample(limit) => {
-                while verification_probes < limit && probe_count < max_probes {
+                while verification_probes < limit
+                    && probe_count < max_probes
+                    && !session.has_non_monotonic_evidence()
+                {
                     let Some(commit) = session.next_tail_probe() else {
                         break;
                     };
@@ -191,9 +195,15 @@ impl<'a> FaultlineApp<'a> {
                     )?;
                     probe_count += 1;
                     verification_probes += 1;
-                    if session.has_non_monotonic_evidence() {
-                        break;
-                    }
+                }
+                if session.has_non_monotonic_evidence() {
+                    self.narrow(
+                        &run,
+                        &request,
+                        &mut session,
+                        &mut next_sequence_index,
+                        &mut probe_count,
+                    )?;
                 }
             }
             faultline_types::MonotonicityCheck::Exhaustive => {
@@ -240,23 +250,29 @@ impl<'a> FaultlineApp<'a> {
         };
         let surface = self.surface.summarize(&changed_paths);
 
-        // Resolve owner hints: try CODEOWNERS first, fall back to blame frequency
+        // Resolve owner hints: try CODEOWNERS first, fall back to blame
+        // frequency when the repository has none (an empty map) or the lookup
+        // failed. Paths a CODEOWNERS file leaves unmatched stay unowned.
         let path_strings: Vec<String> = changed_paths.iter().map(|p| p.path.clone()).collect();
         let owners = if path_strings.is_empty() {
             std::collections::HashMap::new()
         } else {
-            match self.history.codeowners_for_paths(&path_strings) {
-                Ok(map) => map,
-                Err(_) => {
+            let codeowners = self
+                .history
+                .codeowners_for_paths(&path_strings)
+                .unwrap_or_else(|_| {
                     eprintln!("warning: CODEOWNERS lookup failed, falling back to blame frequency");
-                    match self.history.blame_frequency(&path_strings) {
-                        Ok(map) => map,
-                        Err(_) => {
-                            eprintln!("warning: blame frequency lookup failed, using empty owners");
-                            std::collections::HashMap::new()
-                        }
-                    }
-                }
+                    std::collections::HashMap::new()
+                });
+            if codeowners.is_empty() {
+                self.history
+                    .blame_frequency(&path_strings)
+                    .unwrap_or_else(|_| {
+                        eprintln!("warning: blame frequency lookup failed, using empty owners");
+                        std::collections::HashMap::new()
+                    })
+            } else {
+                codeowners
             }
         };
         let suspect_surface = self.surface.rank_suspect_surface(&changed_paths, &owners);
@@ -268,13 +284,22 @@ impl<'a> FaultlineApp<'a> {
             faultline_types::ProbeSpec::Exec { env, .. } => env.clone(),
             faultline_types::ProbeSpec::Shell { env, .. } => env.clone(),
         };
+        // Probes run at the repository top level, so capsules record that
+        // rather than the caller's possibly relative or nested path.
+        // `request.repo_root` itself is part of the run fingerprint.
+        let capsule_dir = self
+            .history
+            .resolved_repo_root()
+            .unwrap_or_else(|| request.repo_root.clone())
+            .to_string_lossy()
+            .to_string();
         let reproduction_capsules: Vec<ReproductionCapsule> = observations
             .iter()
             .map(|obs| ReproductionCapsule {
                 commit: obs.commit.clone(),
                 predicate: request.probe.clone(),
                 env: probe_env.clone(),
-                working_dir: request.repo_root.to_string_lossy().to_string(),
+                working_dir: capsule_dir.clone(),
                 timeout_seconds: request.probe.timeout_seconds(),
             })
             .collect();
@@ -318,7 +343,8 @@ impl<'a> FaultlineApp<'a> {
             .ok_or_else(|| FaultlineError::Domain("missing boundary index".to_string()))?
             .clone();
 
-        if !session.has_observation(&commit) {
+        let reused = session.has_observation(&commit);
+        if !reused {
             let retries = request.policy.flake_policy.retries;
             self.probe_and_record(run, request, session, &commit, next_sequence_index, retries)?;
         }
@@ -327,10 +353,51 @@ impl<'a> FaultlineApp<'a> {
             .get_observation(&commit)
             .ok_or_else(|| FaultlineError::Domain("boundary observation missing".to_string()))?;
         if observed.class != expected {
+            let ending = if observed.timed_out {
+                "timed out".to_string()
+            } else if let Some(code) = observed.exit_code {
+                format!("exit code {code}")
+            } else if let Some(signal) = observed.signal_number {
+                format!("signal {signal}")
+            } else {
+                "no exit code".to_string()
+            };
+            // Captured output is not repeated here: callers copy this message
+            // into artifacts, outside the redaction policy.
+            let reuse_hint = if reused {
+                format!(
+                    "; this is a cached result from an earlier run, recorded with its output \
+                     under {}. Rerun with --force to probe again",
+                    run.root.display()
+                )
+            } else {
+                String::new()
+            };
             return Err(FaultlineError::InvalidBoundary(format!(
-                "{label} boundary {} evaluated as {:?}; expected {:?}",
+                "{label} boundary {} evaluated as {:?} ({ending}); expected {:?}{reuse_hint}",
                 commit.0, observed.class, expected
             )));
+        }
+        Ok(())
+    }
+
+    /// Probe between the current pass and fail boundaries until they converge
+    /// or the shared `max_probes` budget is spent.
+    fn narrow(
+        &self,
+        run: &RunHandle,
+        request: &AnalysisRequest,
+        session: &mut LocalizationSession,
+        next_sequence_index: &mut u64,
+        probe_count: &mut usize,
+    ) -> Result<()> {
+        let retries = request.policy.flake_policy.retries;
+        while *probe_count < session.max_probes() {
+            let Some(commit) = session.next_probe() else {
+                break;
+            };
+            self.probe_and_record(run, request, session, &commit, next_sequence_index, retries)?;
+            *probe_count += 1;
         }
         Ok(())
     }
@@ -406,6 +473,8 @@ impl<'a> FaultlineApp<'a> {
         }
     }
 
+    /// Collapse a retry batch into one attempt of the majority class, so its
+    /// exit code, output and timeout flag describe the class it reports.
     fn aggregate_retries(
         results: Vec<ProbeObservation>,
         stability_threshold: f64,
@@ -414,10 +483,13 @@ impl<'a> FaultlineApp<'a> {
             .iter()
             .map(|observation| observation.class)
             .collect();
-        let mut observation = results.into_iter().next().ok_or_else(|| {
-            FaultlineError::Domain("retry batch contained no observations".into())
-        })?;
-        observation.class = Self::majority_class(&classes);
+        let majority = Self::majority_class(&classes);
+        let mut observation = results
+            .into_iter()
+            .find(|observation| observation.class == majority)
+            .ok_or_else(|| {
+                FaultlineError::Domain("retry batch contained no observations".into())
+            })?;
         observation.flake_signal = Some(compute_flake_signal(&classes, stability_threshold));
         Ok(observation)
     }
@@ -490,6 +562,56 @@ mod tests {
             FaultlineApp::aggregate_retries(Vec::new(), 1.0),
             Err(FaultlineError::Domain(message)) if message == "retry batch contained no observations"
         ));
+    }
+
+    fn observation(commit: &str, class: ObservationClass, sequence_index: u64) -> ProbeObservation {
+        ProbeObservation {
+            commit: CommitId(commit.into()),
+            class,
+            kind: ProbeKind::Test,
+            exit_code: Some(match class {
+                ObservationClass::Pass => 0,
+                ObservationClass::Skip => 125,
+                _ => 1,
+            }),
+            timed_out: false,
+            duration_ms: 1,
+            stdout: format!("{class:?} output"),
+            stderr: String::new(),
+            sequence_index,
+            signal_number: None,
+            probe_command: String::new(),
+            working_dir: String::new(),
+            flake_signal: None,
+        }
+    }
+
+    // The representative attempt must have the reported class, or the report
+    // pairs a Fail verdict with a passing run's exit code and output.
+    #[test]
+    fn retry_aggregation_keeps_metadata_of_the_majority_class() -> TestResult {
+        use ObservationClass::{Fail, Indeterminate, Pass};
+
+        for (first, majority) in [(Pass, Fail), (Fail, Pass), (Indeterminate, Pass)] {
+            let mut minority = observation("c1", first, 0);
+            minority.timed_out = first == Indeterminate;
+            let attempts = vec![
+                minority,
+                observation("c1", majority, 0),
+                observation("c1", majority, 0),
+                observation("c1", majority, 0),
+            ];
+
+            let aggregated = FaultlineApp::aggregate_retries(attempts, 0.75)?;
+
+            let mut expected = observation("c1", majority, 0);
+            expected.flake_signal = aggregated.flake_signal.clone();
+            assert_eq!(aggregated, expected);
+            let signal = aggregated.flake_signal.ok_or("missing flake signal")?;
+            assert_eq!(signal.total_runs, 4);
+            assert!(signal.is_stable);
+        }
+        Ok(())
     }
 
     // ── Mock HistoryPort ──────────────────────────────────────────────
@@ -1731,6 +1853,281 @@ mod tests {
             !signal.is_stable,
             "c2 should be unstable (2/3 < 1.0 threshold)"
         );
+        Ok(())
+    }
+
+    /// The run directory is keyed by revision text, so a moved ref resumes a
+    /// cache holding commits that are no longer in the range.
+    #[test]
+    fn cached_observations_outside_the_current_range_are_ignored() -> TestResult {
+        let history = MockHistory {
+            sequence: make_sequence(5),
+        };
+        let probe = TrackingProbe {
+            overrides: std::collections::HashMap::from([
+                ("c0".into(), ObservationClass::Pass),
+                ("c1".into(), ObservationClass::Pass),
+            ]),
+            default_class: ObservationClass::Fail,
+            probed: std::cell::RefCell::new(Vec::new()),
+        };
+        let store = CachedRunStore {
+            cached_observations: vec![
+                observation("old-good", ObservationClass::Pass, 0),
+                observation("c2", ObservationClass::Fail, 1),
+                observation("old-bad", ObservationClass::Fail, 7),
+            ],
+        };
+        let app = FaultlineApp::new(&history, &MockCheckout, &probe, &store);
+
+        let report = app.localize(make_request_for_sequence(5, 20))?.report;
+
+        assert_eq!(
+            report
+                .outcome
+                .boundary_pair()
+                .map(|(good, bad)| (good.0.as_str(), bad.0.as_str())),
+            Some(("c1", "c2"))
+        );
+        assert!(
+            !probe.probed.borrow().contains(&"c2".to_string()),
+            "a cached commit still in range must be reused"
+        );
+        assert!(
+            report
+                .observations
+                .iter()
+                .all(|obs| report.sequence.revisions.contains(&obs.commit)),
+            "the report must only cite commits in its own sequence"
+        );
+        assert!(
+            report
+                .observations
+                .iter()
+                .all(|obs| obs.commit.0 == "c2" || obs.sequence_index > 7),
+            "new indices must not collide with entries that stay in the store"
+        );
+        Ok(())
+    }
+
+    /// c0-c9 pass, c10-c11 fail, c12-c15 pass, c16-c19 fail. The first tail
+    /// sample (c15) passes, which leaves c16-c18 unobserved below c19.
+    #[test]
+    fn sampled_contradiction_narrows_to_a_window_that_survives_a_warm_rerun() -> TestResult {
+        let history = MockHistory {
+            sequence: make_sequence(20),
+        };
+        let probe = TrackingProbe {
+            overrides: (0..=9)
+                .chain(12..=15)
+                .map(|i| (format!("c{i}"), ObservationClass::Pass))
+                .collect(),
+            default_class: ObservationClass::Fail,
+            probed: std::cell::RefCell::new(Vec::new()),
+        };
+        let mut request = make_request_for_sequence(20, 64);
+        request.policy.monotonicity = faultline_types::MonotonicityCheck::Sample(8);
+
+        let cold = FaultlineApp::new(&history, &MockCheckout, &probe, &MockRunStore)
+            .localize(request.clone())?
+            .report;
+        match &cold.outcome {
+            faultline_types::LocalizationOutcome::SuspectWindow {
+                lower_bound_exclusive,
+                upper_bound_inclusive,
+                reasons,
+                ..
+            } => {
+                assert_eq!(lower_bound_exclusive.0, "c15");
+                assert_eq!(upper_bound_inclusive.0, "c16");
+                assert!(
+                    reasons.contains(&faultline_codes::AmbiguityReason::NonMonotonicEvidence),
+                    "got: {reasons:?}"
+                );
+            }
+            other => return Err(format!("expected SuspectWindow, got: {other:?}").into()),
+        }
+
+        probe.probed.borrow_mut().clear();
+        let store = CachedRunStore {
+            cached_observations: cold.observations.clone(),
+        };
+        let warm = FaultlineApp::new(&history, &MockCheckout, &probe, &store)
+            .localize(request)?
+            .report;
+        assert_eq!(warm.outcome, cold.outcome);
+        assert_eq!(
+            *probe.probed.borrow(),
+            Vec::<String>::new(),
+            "a known contradiction needs no further tail samples"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_boundary_reports_how_the_probe_ended_and_cache_reuse() -> TestResult {
+        let history = MockHistory {
+            sequence: make_sequence(5),
+        };
+        let probe = ConfigurableMockProbe {
+            overrides: std::collections::HashMap::new(),
+            default_class: ObservationClass::Fail,
+        };
+        let localize = |store: &dyn RunStorePort| match FaultlineApp::new(
+            &history,
+            &MockCheckout,
+            &probe,
+            store,
+        )
+        .localize(make_request_for_sequence(5, 20))
+        {
+            Err(FaultlineError::InvalidBoundary(message)) => Ok(message),
+            other => Err(format!("expected InvalidBoundary, got: {other:?}")),
+        };
+
+        let first = localize(&MockRunStore)?;
+        assert!(first.contains("exit code 1"), "got: {first}");
+        assert!(!first.contains("cached"), "got: {first}");
+
+        let mut timed_out = observation("c0", ObservationClass::Indeterminate, 0);
+        timed_out.timed_out = true;
+        timed_out.exit_code = None;
+        let cached = localize(&CachedRunStore {
+            cached_observations: vec![timed_out],
+        })?;
+        for expected in ["timed out", "cached result", "resumed-run", "--force"] {
+            assert!(
+                cached.contains(expected),
+                "missing {expected:?}, got: {cached}"
+            );
+        }
+        assert!(
+            !cached.contains("Indeterminate output"),
+            "captured output must stay out of the message, got: {cached}"
+        );
+        Ok(())
+    }
+
+    /// History with one changed path and configurable owner and root lookups.
+    struct OwnerHistory {
+        codeowners: std::collections::HashMap<String, Option<String>>,
+        root: Option<PathBuf>,
+    }
+
+    impl HistoryPort for OwnerHistory {
+        fn linearize(
+            &self,
+            _good: &RevisionSpec,
+            _bad: &RevisionSpec,
+            _mode: HistoryMode,
+        ) -> faultline_types::Result<RevisionSequence> {
+            Ok(make_sequence(2))
+        }
+
+        fn changed_paths(
+            &self,
+            _from: &CommitId,
+            _to: &CommitId,
+        ) -> faultline_types::Result<Vec<PathChange>> {
+            Ok(vec![PathChange {
+                status: faultline_types::ChangeStatus::Modified,
+                path: "src/lib.rs".into(),
+            }])
+        }
+
+        fn codeowners_for_paths(
+            &self,
+            _paths: &[String],
+        ) -> faultline_types::Result<std::collections::HashMap<String, Option<String>>> {
+            Ok(self.codeowners.clone())
+        }
+
+        fn blame_frequency(
+            &self,
+            paths: &[String],
+        ) -> faultline_types::Result<std::collections::HashMap<String, Option<String>>> {
+            Ok(paths
+                .iter()
+                .map(|path| (path.clone(), Some("Blame Author".to_string())))
+                .collect())
+        }
+
+        fn resolved_repo_root(&self) -> Option<PathBuf> {
+            self.root.clone()
+        }
+    }
+
+    #[test]
+    fn owner_hints_use_blame_only_without_codeowners() -> TestResult {
+        let path = "src/lib.rs".to_string();
+        let cases = [
+            // Empty map: the repository has no CODEOWNERS file.
+            (std::collections::HashMap::new(), Some("Blame Author")),
+            // A CODEOWNERS file that leaves the path unmatched is an answer.
+            (
+                std::collections::HashMap::from([(path.clone(), None)]),
+                None,
+            ),
+            (
+                std::collections::HashMap::from([(path, Some("@team".to_string()))]),
+                Some("@team"),
+            ),
+        ];
+        for (codeowners, expected) in cases {
+            let history = OwnerHistory {
+                codeowners,
+                root: None,
+            };
+            let probe = MockProbe {
+                call_count: Cell::new(0),
+            };
+            let report = FaultlineApp::new(&history, &MockCheckout, &probe, &MockRunStore)
+                .localize(make_request_for_sequence(2, 20))?
+                .report;
+            let hints: Vec<_> = report
+                .suspect_surface
+                .iter()
+                .map(|entry| entry.owner_hint.as_deref())
+                .collect();
+            assert_eq!(hints, [expected]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn capsules_record_the_resolved_repository_root() -> TestResult {
+        for (root, expected) in [
+            (Some(PathBuf::from("/work/repo")), "/work/repo"),
+            (None, "."),
+        ] {
+            let history = OwnerHistory {
+                codeowners: std::collections::HashMap::new(),
+                root,
+            };
+            let probe = MockProbe {
+                call_count: Cell::new(0),
+            };
+            let mut request = make_request_for_sequence(2, 20);
+            request.repo_root = PathBuf::from(".");
+            let report = FaultlineApp::new(&history, &MockCheckout, &probe, &MockRunStore)
+                .localize(request)?
+                .report;
+
+            assert_eq!(report.reproduction_capsules.len(), 2);
+            assert!(
+                report
+                    .reproduction_capsules
+                    .iter()
+                    .all(|capsule| capsule.working_dir == expected),
+                "expected {expected}, got: {:?}",
+                report.reproduction_capsules
+            );
+            assert_eq!(
+                report.request.repo_root,
+                PathBuf::from("."),
+                "the request is the run fingerprint and must not change"
+            );
+        }
         Ok(())
     }
 

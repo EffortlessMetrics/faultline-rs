@@ -8,7 +8,7 @@ This guide explains how to interpret the ranked suspect surface in a faultline r
 
 ## Step 1: Open the suspect surface
 
-In the HTML report (`index.html`), scroll to the **Suspect Surface** section. In the JSON report (`analysis.json`), look for the `suspect_surface` array.
+In the HTML report (`index.html`), scroll to the **Suspect surface** section. In the JSON report (`analysis.json`), look for the `suspect_surface` array.
 
 Each entry contains:
 
@@ -16,10 +16,10 @@ Each entry contains:
 |-------|-------------|
 | `path` | The changed file path |
 | `priority_score` | Investigation priority (higher = investigate first) |
-| `surface_kind` | Classification: source, tests, scripts, workflows, build-script, docs, lockfile, other |
-| `change_status` | How the file changed: added, modified, deleted, renamed |
-| `is_execution_surface` | Whether the file is a workflow, build script, or shell script |
-| `owner_hint` | Suggested code owner (from CODEOWNERS or git-blame), or null |
+| `surface_kind` | Classification by path: `source`, `tests`, `benchmarks`, `scripts`, `workflows`, `build-script`, `docs`, `migrations`, `lockfile`, `other` |
+| `change_status` | How the file changed: `Added`, `Modified`, `Deleted`, `Renamed`, `TypeChanged`, `Unknown` |
+| `is_execution_surface` | Whether the file is a GitHub workflow, a `build.rs`, a `.sh` file, or anything under the top-level `scripts/` directory |
+| `owner_hint` | Suggested contact: the CODEOWNERS owner or, without a CODEOWNERS file, the most frequent recent author. Can be null |
 
 ## Step 2: Understand the scoring
 
@@ -29,10 +29,10 @@ Scores are deterministic and additive:
 - Execution surface: +200
 - Deleted file: +150
 - Renamed file: +100
-- Source file: +50
-- Test file: +25
+- Source file (under a `src/` directory): +50
+- Test file (under a `tests/` directory): +25
 
-A deleted workflow file scores 100 + 200 + 150 = 450. An ordinary modified source file scores 100 + 50 = 150.
+A deleted workflow file scores 100 + 200 + 150 = 450. An ordinary modified source file scores 100 + 50 = 150. See [How Suspect Surface Ranking Works](../explanations/suspect-surface.md) for the exact path rules.
 
 ## Step 3: Triage from the top
 
@@ -49,10 +49,16 @@ The `owner_hint` field tells you who to contact. If a high-priority file is owne
 
 ## Step 5: Cross-reference with the outcome
 
-The suspect surface shows all changed files between the boundary commits. Cross-reference with the specific first-bad commit (or suspect window) to narrow further:
+The suspect surface shows all changed files between the boundary commits. For a `FirstBad` outcome, that is the change made by the first bad commit:
 
 ```bash
-git show --stat <first-bad-commit>
+git diff <last-good-commit> <first-bad-commit>
 ```
 
-Files that appear in both the suspect surface and the first-bad commit's diff are your strongest leads.
+For a `SuspectWindow`, the files can come from several commits. List the commits in the window that touched a high-priority file:
+
+```bash
+git log --stat <lower-bound>..<upper-bound> -- <path>
+```
+
+An `Inconclusive` outcome has no boundary pair, so its suspect surface is empty.

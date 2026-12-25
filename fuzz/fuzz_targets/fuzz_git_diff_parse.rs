@@ -2,8 +2,8 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    // Fuzz Git adapter diff output parsing with arbitrary byte strings.
-    // Simulates `git diff --name-status` output.
+    // Standalone model of `git diff --name-status` parsing; does not exercise
+    // faultline-git.
     if let Ok(s) = std::str::from_utf8(data) {
         // Parse each line as a tab-separated status + path pair.
         for line in s.lines() {

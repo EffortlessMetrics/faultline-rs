@@ -42,10 +42,8 @@ fn run_contract(contract: &str, cmd: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// ci-fast: fmt + clippy + policy gates + test (with nextest fallback)
-pub fn ci_fast() -> Result<()> {
-    println!("=== ci-fast ===\n");
-
+/// Formatting, clippy and policy gates shared by ci-fast and ci-full.
+fn static_gates() -> Result<()> {
     run_contract("code formatting", "cargo", &["fmt", "--check"])?;
 
     // Note: we do not pass `-D warnings` globally. Deny-level lints in
@@ -67,6 +65,14 @@ pub fn ci_fast() -> Result<()> {
     if let Err(e) = crate::policy::check_file_policy(&root) {
         bail!("{}", contract_broken_message(&format!("file policy: {e}")));
     }
+    Ok(())
+}
+
+/// ci-fast: fmt + clippy + policy gates + test (with nextest fallback)
+pub fn ci_fast() -> Result<()> {
+    println!("=== ci-fast ===\n");
+
+    static_gates()?;
 
     // Detect cargo-nextest and use it if available, fall back to cargo test.
     // `--exclude xtask`: the test build recompiles the workspace, and on
@@ -92,23 +98,63 @@ pub fn ci_fast() -> Result<()> {
     Ok(())
 }
 
-/// ci-full: ci-fast + golden test check + schema check
+/// Cargo invocations that together run every workspace test exactly once.
+///
+/// `cargo insta test` is the workspace runner, so it both executes the suite
+/// and detects changed snapshots. On Windows the running `xtask.exe` cannot be
+/// overwritten (see `ci_fast`), so xtask's own tests, which hold no snapshots,
+/// build in a separate target directory.
+pub fn full_test_commands(windows: bool) -> Vec<Vec<&'static str>> {
+    let mut workspace = vec!["insta", "test", "--workspace"];
+    if !windows {
+        return vec![workspace];
+    }
+    workspace.extend(["--exclude", "xtask"]);
+    vec![
+        workspace,
+        vec![
+            "test",
+            "-p",
+            "xtask",
+            "--target-dir",
+            "target/xtask-self-test",
+        ],
+    ]
+}
+
+/// Arguments for `cargo mutants`.
+///
+/// cargo-mutants does not discover a root-level `mutants.toml`, so the
+/// configured surface is passed explicitly. A single-crate run is already
+/// scoped by `-p`; applying the configured globs too would silently select
+/// nothing for a crate outside them.
+pub fn mutants_args<'a>(config: &'a str, crate_name: Option<&'a str>) -> Vec<&'a str> {
+    let scope = match crate_name {
+        Some(name) => ["-p", name],
+        None => ["--config", config],
+    };
+    let mut args = vec!["mutants"];
+    args.extend(scope);
+    args.extend(["--", "--lib"]);
+    args
+}
+
+/// ci-full: static gates + full test suite with snapshot check + schema check
 pub fn ci_full() -> Result<()> {
     println!("=== ci-full ===\n");
 
-    // Run all ci-fast steps first
-    ci_fast()?;
+    static_gates()?;
 
-    // Golden test check via cargo insta test
-    println!("\n=> cargo insta test");
-    let status = Command::new("cargo")
-        .args(["insta", "test"])
-        .status()
-        .map_err(|e| anyhow::anyhow!("failed to execute cargo insta test: {e}"))?;
-
-    if !status.success() {
-        eprintln!("{}", golden_failure_message("snapshot test changed"));
-        bail!("contract broken: golden artifact — run `cargo insta review` to inspect changes");
+    for args in full_test_commands(cfg!(windows)) {
+        if let Err(e) = run_contract("test suite", "cargo", &args) {
+            if args.contains(&"insta") {
+                eprintln!(
+                    "if a snapshot changed:\n{}",
+                    golden_failure_message("snapshot test changed")
+                );
+            }
+            return Err(e);
+        }
     }
 
     // Schema drift check

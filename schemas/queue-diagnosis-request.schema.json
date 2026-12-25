@@ -10,7 +10,7 @@
   ],
   "properties": {
     "base": {
-      "description": "Known-good baseline commit the queue starts from.",
+      "description": "Known-good baseline commit the queue starts from. This, every entry head, and `expected_failed_commit` must be full object ids: a branch or tag name could move without making a plan stale.",
       "allOf": [
         {
           "$ref": "#/definitions/CommitId"
@@ -169,7 +169,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Stop early only if a contradiction is observed. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
+          "description": "Probe every unobserved revision in the sequence (prefix and tail) until none remain or `max_probes` is reached. Continues after a contradiction so the whole sequence is classified, not just the first anomaly. This establishes the full pass/fail/skip pattern for this predicate over the supplied sequence, not arbitrary interactions between changes.",
           "type": "string",
           "enum": [
             "exhaustive"
@@ -370,7 +370,12 @@
           "type": "boolean"
         },
         "search": {
-          "$ref": "#/definitions/SearchPolicy"
+          "description": "Prefix-search policy. Queue diagnosis runs each check once per queue state, so `flake_policy.retries` must be 0.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SearchPolicy"
+            }
+          ]
         }
       }
     },

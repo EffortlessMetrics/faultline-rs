@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
@@ -129,6 +133,7 @@ class ManifestTests(unittest.TestCase):
             self.incident(),
             repository_root=Path("/repo"),
             client=client,
+            environment_fingerprint="linux-ubuntu-24.04-python3.12",
             collect_ci_observations=True,
         )
         observations = manifest["supplied_observations"]
@@ -145,6 +150,146 @@ class ManifestTests(unittest.TestCase):
 
     def test_check_fingerprint_matches_rust_contract(self):
         self.assertEqual(adapter.check_fingerprint(SAMPLE_CHECK), "c1f87db69a7a4fff")
+
+    def collected_ids(self, client):
+        manifest = adapter.build_manifest(
+            self.incident(),
+            repository_root=Path("/repo"),
+            client=client,
+            environment_fingerprint="ci-env",
+            collect_ci_observations=True,
+        )
+        return [item["id"] for item in manifest["supplied_observations"]]
+
+    def test_inconclusive_check_runs_are_not_collected_as_failures(self):
+        for conclusion in ("timed_out", "cancelled", "skipped", "neutral", "stale", None):
+            with self.subTest(conclusion=conclusion):
+                client = FakeClient()
+                client.runs[FAILED_HEAD][0]["conclusion"] = conclusion
+                self.assertEqual(self.collected_ids(client), ["check-run-10"])
+
+    def test_contradictory_check_runs_at_one_commit_are_not_collected(self):
+        rerun = {"id": 13, "name": "ci", "status": "completed", "conclusion": "success"}
+        for position in (0, 2):
+            with self.subTest(position=position):
+                client = FakeClient()
+                client.runs[FAILED_HEAD].insert(position, rerun)
+                self.assertEqual(self.collected_ids(client), ["check-run-10"])
+
+    def test_agreeing_check_runs_at_one_commit_are_all_collected(self):
+        client = FakeClient()
+        client.runs[BASE].append({"id": 14, "name": "ci", "status": "completed", "conclusion": "success"})
+        self.assertEqual(self.collected_ids(client), ["check-run-10", "check-run-14", "check-run-11"])
+
+    def test_collection_requires_an_explicit_environment_fingerprint(self):
+        without = self.incident()
+        without.pop("environment_fingerprint")
+        for incident in (without, self.incident()):
+            with self.subTest(incident_fingerprint=incident.get("environment_fingerprint")):
+                with self.assertRaisesRegex(adapter.AdapterError, "--environment-fingerprint"):
+                    adapter.build_manifest(
+                        incident,
+                        repository_root=Path("/repo"),
+                        client=FakeClient(),
+                        collect_ci_observations=True,
+                    )
+
+    def test_supplied_observations_keep_their_own_environment_fingerprint(self):
+        incident = {
+            "repository": "github.com/example/repo",
+            "base_sha": BASE,
+            "head_sha": HEAD,
+            "entries": [{"id": "pr-1", "head": PR_HEAD}],
+            "checks": [SAMPLE_CHECK],
+            "integration_strategy": "squash",
+            "supplied_observations": [{"id": "ci-1", "environment_fingerprint": "ci-image"}],
+        }
+        first = adapter.build_manifest(
+            incident, repository_root=Path("."), environment_fingerprint="shadow-runner"
+        )
+        # The same must hold when the incident is already a complete manifest.
+        second = adapter.build_manifest(
+            first, repository_root=Path("."), environment_fingerprint="other-runner"
+        )
+        for manifest, probe_environment in ((first, "shadow-runner"), (second, "other-runner")):
+            with self.subTest(probe_environment=probe_environment):
+                self.assertEqual(manifest["environment_fingerprint"], probe_environment)
+                self.assertEqual(
+                    [item["environment_fingerprint"] for item in manifest["supplied_observations"]],
+                    ["ci-image"],
+                )
+
+    def test_webhook_merge_group_payload_is_accepted(self):
+        event = {
+            "action": "checks_requested",
+            "merge_group": {
+                "head_sha": FAILED_HEAD,
+                "head_ref": f"refs/heads/gh-readonly-queue/main/pr-4784-{BASE}",
+                "base_sha": BASE,
+                "base_ref": "refs/heads/main",
+                "head_commit": {"id": FAILED_HEAD, "tree_id": TREE},
+            },
+            "repository": {"id": 1, "name": "example", "full_name": "EffortlessMetrics/example"},
+            "organization": {"login": "EffortlessMetrics"},
+            "sender": {"login": "github-merge-queue[bot]"},
+        }
+        with mock.patch.dict(os.environ):
+            for name in ("GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_REF_NAME"):
+                os.environ.pop(name, None)
+            manifest = adapter.build_manifest(
+                event, repository_root=Path("/repo"), client=FakeClient(), checks=[SAMPLE_CHECK]
+            )
+        self.assertEqual(manifest["repository_identity"], REPO)
+        self.assertEqual(manifest["base"], BASE)
+        self.assertEqual(manifest["expected_failed_commit"], FAILED_HEAD)
+        self.assertEqual(manifest["entries"], [{"id": "pr-4784", "head": PR_HEAD}])
+
+    def test_full_manifest_rejects_options_it_cannot_apply(self):
+        manifest = adapter.build_manifest(self.incident(), repository_root=Path("/repo"), client=FakeClient())
+        self.assertEqual(adapter.build_manifest(manifest, repository_root=Path("/repo")), manifest)
+        for option, arguments in (
+            ("--collect-observations", {"collect_ci_observations": True, "environment_fingerprint": "ci-env"}),
+            ("--repository", {"repository_override": "other/repo"}),
+            ("--queue-prs", {"queue_prs": [1]}),
+        ):
+            with self.subTest(option=option):
+                with self.assertRaisesRegex(adapter.AdapterError, option):
+                    adapter.build_manifest(
+                        manifest, repository_root=Path("/repo"), client=FakeClient(), **arguments
+                    )
+
+
+class ClientTests(unittest.TestCase):
+    def test_transport_failures_are_adapter_errors(self):
+        for error in (
+            ConnectionResetError("reset"),
+            http.client.RemoteDisconnected("closed"),
+            http.client.IncompleteRead(b"{"),
+            TimeoutError("slow"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(adapter.urllib.request, "urlopen", side_effect=error):
+                    with self.assertRaises(adapter.AdapterError):
+                        adapter.GitHubReadOnlyClient().commit(REPO, BASE)
+
+    def test_check_runs_requests_every_attempt_and_refuses_a_truncated_listing(self):
+        client = adapter.GitHubReadOnlyClient()
+        with mock.patch.object(client, "_get", return_value={"check_runs": [{"id": 1}]}) as get:
+            self.assertEqual(client.check_runs(REPO, BASE), [{"id": 1}])
+        self.assertIn("filter=all", get.call_args.args[0])
+        with mock.patch.object(client, "_get", return_value={"check_runs": [{"id": 1}] * 100}):
+            with self.assertRaisesRegex(adapter.AdapterError, "too many check runs"):
+                client.check_runs(REPO, BASE)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_no_checkout_persists_the_job_token(self):
+        root = Path(__file__).resolve().parents[3]
+        workflow = (root / ".github/workflows/merge-queue-shadow.yml").read_text(encoding="utf-8")
+        steps = [step for step in workflow.split("\n      - ") if "uses: actions/checkout@" in step]
+        self.assertTrue(steps)
+        for step in steps:
+            self.assertIn("persist-credentials: false", step)
 
 
 class ShadowTests(unittest.TestCase):
@@ -210,6 +355,55 @@ class ShadowTests(unittest.TestCase):
             env_keys = artifact["faultline_report"]["env_keys"]
             self.assertNotIn("GITHUB_TOKEN", env_keys)
             self.assertIn("PATH", env_keys)
+
+    def test_configured_token_variable_never_reaches_the_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            incident = tmp / "incident.json"
+            incident.write_text(json.dumps(self.manifest(tmp)), encoding="utf-8")
+            output = tmp / "shadow.json"
+            secrets = {
+                "QUEUE_READER": "secret-sentinel",
+                "GH_PAT": "secret-sentinel",
+                "ANTHROPIC_API_KEY": "secret-sentinel",
+                "AWS_ACCESS_KEY_ID": "secret-sentinel",
+                "DB_PASSWD": "secret-sentinel",
+            }
+            with mock.patch.dict(os.environ, {**secrets, "GEM_PATH": "kept"}):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = adapter.main(
+                        [
+                            "shadow",
+                            "--incident", str(incident),
+                            "--repo-root", str(tmp),
+                            "--github-token-env", "QUEUE_READER",
+                            "--faultline", self.command(tmp, self.write_fake_cli(tmp)),
+                            "--state-dir", str(tmp / "state"),
+                            "--output", str(output),
+                        ]
+                    )
+            self.assertEqual(code, 0)
+            env_keys = json.loads(output.read_text(encoding="utf-8"))["faultline_report"]["env_keys"]
+            self.assertEqual(set(secrets) & set(env_keys), set())
+            self.assertIn("PATH", env_keys)
+            self.assertIn("GEM_PATH", env_keys)
+
+    def test_unlaunchable_faultline_replaces_a_previous_report_and_exits_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            output = tmp / "shadow.json"
+            output.write_text('{"status": "diagnosed"}', encoding="utf-8")
+            code, artifact = adapter.run_shadow(
+                self.manifest(tmp),
+                faultline_command="faultline-command-that-does-not-exist",
+                output_path=output,
+                state_dir=tmp / "state",
+                timeout_seconds=10,
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(artifact["status"], "launch_error")
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), artifact)
+            self.assertEqual(list((tmp / "state").iterdir()), [], "nothing is cached and the lock is released")
 
     def test_shadow_deduplicates_repeated_manifest_and_detects_stale_generation(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -45,10 +45,10 @@ expression: html
   <h2>Observation timeline</h2>
   <table>
     <thead><tr><th>Commit</th><th>Class</th><th>Kind</th><th>Exit</th><th>Duration ms</th></tr></thead>
-    <tbody><tr class="obs-pass"><td><code>aaa111</code></td><td>Pass</td><td>test</td><td>Some(0)</td><td>120</td></tr>
-<tr class="obs-fail"><td><code>ddd444</code></td><td>Fail</td><td>test</td><td>Some(1)</td><td>95</td></tr>
-<tr class="obs-fail"><td><code>ccc333</code></td><td>Fail</td><td>test</td><td>Some(1)</td><td>110</td></tr>
-<tr class="obs-pass"><td><code>bbb222</code></td><td>Pass</td><td>test</td><td>Some(0)</td><td>130</td></tr></tbody>
+    <tbody><tr class="obs-pass"><td><code>aaa111</code></td><td>Pass</td><td>test</td><td>0</td><td>120</td></tr>
+<tr class="obs-fail"><td><code>ddd444</code></td><td>Fail</td><td>test</td><td>1</td><td>95</td></tr>
+<tr class="obs-fail"><td><code>ccc333</code></td><td>Fail</td><td>test</td><td>1</td><td>110</td></tr>
+<tr class="obs-pass"><td><code>bbb222</code></td><td>Pass</td><td>test</td><td>0</td><td>130</td></tr></tbody>
   </table>
   <h2>Changed surface</h2>
   <ul><li><strong>src</strong> — 2 changes — kinds: source<br/><small>src/lib.rs, src/bug.rs</small></li></ul>

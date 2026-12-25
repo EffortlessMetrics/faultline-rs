@@ -6,31 +6,31 @@ This matrix maps each workspace crate to its applicable verification techniques.
 
 | Crate | Tier | Property | BDD/Unit | Golden | Fuzz | Mutation | Smoke |
 |-------|------|----------|----------|--------|------|----------|-------|
-| `faultline-codes` | domain | ✓ (via types) | ✓ | — | — | — | — |
+| `faultline-codes` | domain | ✓ (via types) | ✓ (via types) | — | — | — | — |
 | `faultline-types` | domain | ✓ | ✓ | — | ✓ | — | — |
 | `faultline-localization` | domain | ✓ | ✓ | — | — | ✓ | — |
 | `faultline-surface` | domain | ✓ | ✓ | — | — | ✓ | — |
 | `faultline-ports` | ports | — | — | — | — | — | — |
 | `faultline-app` | app | ✓ | ✓ | — | — | ✓ | — |
-| `faultline-git` | adapter | ✓ | ✓ | — | ✓ | ✓ | — |
+| `faultline-git` | adapter | ✓ | ✓ | — | — | ✓ | — |
 | `faultline-probe-exec` | adapter | ✓ | ✓ | — | — | ✓ | — |
-| `faultline-store` | adapter | ✓ | ✓ | — | ✓ | ✓ | — |
-| `faultline-render` | adapter | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| `faultline-rs` | entry | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| `faultline-store` | adapter | ✓ | ✓ | — | — | ✓ | — |
+| `faultline-render` | adapter | ✓ | ✓ | ✓ | — | ✓ | — |
+| `faultline-rs` | entry | ✓ | ✓ | ✓ | — | — | ✓ |
 | `faultline-loader` | infrastructure | ✓ | ✓ | — | — | — | — |
-| `faultline-fixtures` | testing | — | — | — | — | — | — |
+| `faultline-fixtures` | testing | ✓ | ✓ | — | — | — | — |
 | `faultline-qual` | testing | — | ✓ | — | — | — | — |
 | `faultline-queue` | app-helper | - | ✓ (via qualification and CLI) | - | - | - | - |
-| `faultline-sarif` | adapter | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| `faultline-junit` | adapter | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| `xtask` | tooling | — | ✓ | — | — | — | — |
+| `faultline-sarif` | adapter | ✓ | ✓ | — | ✓ | ✓ | — |
+| `faultline-junit` | adapter | ✓ | ✓ | — | ✓ | ✓ | — |
+| `xtask` | tooling | ✓ | ✓ | — | — | — | — |
 
 ## Technique Definitions
 
 - **Property**: `proptest`-based tests that verify invariants across many randomly generated inputs. Minimum 100 cases per property.
 - **BDD/Unit**: `#[test]` functions that verify specific examples, edge cases, and integration flows.
-- **Golden**: `insta` snapshot tests that capture expected artifact output for regression detection.
-- **Fuzz**: `cargo-fuzz` targets that exercise deserialization and parsing paths with arbitrary input.
+- **Golden**: `insta` snapshot tests that capture expected artifact output for regression detection. Only `faultline-render` (JSON and HTML reports) and `faultline-rs` (`--help`) have snapshots.
+- **Fuzz**: `cargo-fuzz` targets that exercise deserialization and export paths with arbitrary input. The Fuzz column marks crates whose shipped code a target calls.
 - **Mutation**: `cargo-mutants` runs that verify the test suite detects meaningful code changes.
 - **Smoke**: End-to-end tests that build the CLI binary and run it against a real Git repository.
 
@@ -45,38 +45,38 @@ This matrix maps each workspace crate to its applicable verification techniques.
 
 | Target | Scope | Command |
 |--------|-------|---------|
-| `faultline-localization` | Core narrowing logic + outcome classification | `cargo mutants -p faultline-localization -- --lib` |
-| `faultline-app` | Orchestration loop + boundary validation + flake retry + capsule generation | `cargo mutants -p faultline-app -- --lib` |
-| `faultline-git` | CODEOWNERS parsing + blame frequency + diff output handling | `cargo mutants -p faultline-git -- --lib` |
-| `faultline-probe-exec` | Predicate execution + timeout enforcement + exit code classification | `cargo mutants -p faultline-probe-exec -- --lib` |
-| `faultline-store` | Atomic writes + lock files + observation persistence | `cargo mutants -p faultline-store -- --lib` |
-| `faultline-render` | HTML/JSON/Markdown rendering + suspect surface display + HTML escaping | `cargo mutants -p faultline-render -- --lib` |
-| `faultline-sarif` | SARIF v2.1.0 export + suspect surface locations | `cargo mutants -p faultline-sarif -- --lib` |
-| `faultline-junit` | JUnit XML export + suspect surface in system-out | `cargo mutants -p faultline-junit -- --lib` |
-| `faultline-surface` | Suspect surface ranking + scoring + owner hint mapping | `cargo mutants -p faultline-surface -- --lib` |
+| `faultline-localization` | Core narrowing logic + outcome classification | `cargo xtask mutants --crate faultline-localization` |
+| `faultline-app` | Orchestration loop + boundary validation + flake retry + capsule generation | `cargo xtask mutants --crate faultline-app` |
+| `faultline-git` | CODEOWNERS parsing + blame frequency + diff output handling | `cargo xtask mutants --crate faultline-git` |
+| `faultline-probe-exec` | Predicate execution + timeout enforcement + exit code classification | `cargo xtask mutants --crate faultline-probe-exec` |
+| `faultline-store` | Atomic writes + lock files + observation persistence | `cargo xtask mutants --crate faultline-store` |
+| `faultline-render` | HTML/JSON/Markdown rendering + suspect surface display + HTML escaping | `cargo xtask mutants --crate faultline-render` |
+| `faultline-sarif` | SARIF v2.1.0 export + suspect surface locations | `cargo xtask mutants --crate faultline-sarif` |
+| `faultline-junit` | JUnit XML export + suspect surface in system-out | `cargo xtask mutants --crate faultline-junit` |
+| `faultline-surface` | Suspect surface ranking + scoring + owner hint mapping | `cargo xtask mutants --crate faultline-surface` |
 
-Mutation testing is run via `cargo xtask mutants` (supports `--crate <name>` for targeted runs) and is part of the `ci-extended` tier (manual trigger or release branches).
+`cargo xtask mutants` runs all of these surfaces by passing `mutants.toml` with `--config`; `cargo-mutants` does not find that file on its own. `--crate <name>` mutates one whole crate without the config file. Mutation testing is part of the `ci-extended` tier, which is started manually.
 
 ## Fuzz Testing Budget
 
 | Target | Scope | Default Duration |
 |--------|-------|-----------------|
 | `fuzz_analysis_report` | `AnalysisReport` JSON deserialization | 60 seconds |
-| `fuzz_git_diff_parse` | Git adapter diff output parsing with arbitrary byte strings | 60 seconds |
-| `fuzz_store_json` | Store JSON deserialization with malformed `observations.json` | 60 seconds |
-| `fuzz_html_escape` | Renderer HTML escaping with adversarial strings | 60 seconds |
-| `fuzz_cli_args` | CLI argument parsing via clap with arbitrary string vectors | 60 seconds |
+| `fuzz_git_diff_parse` | Standalone model of line-based `git diff --name-status` parsing; does not call `faultline-git` | 60 seconds |
+| `fuzz_store_json` | Deserialization of malformed `observations.json` content into the `faultline-types` observation type; does not call `faultline-store` | 60 seconds |
+| `fuzz_html_escape` | Standalone model of HTML escaping; does not call `faultline-render` | 60 seconds |
+| `fuzz_cli_args` | Standalone model of argument splitting; does not call `faultline-rs` or clap | 60 seconds |
 | `fuzz_sarif_export` | SARIF serialization with arbitrary `AnalysisReport` JSON | 60 seconds |
 | `fuzz_junit_export` | JUnit serialization with arbitrary `AnalysisReport` JSON | 60 seconds |
 
-Fuzz testing is run via `cargo xtask fuzz --duration <seconds>` and is available as a manual tool for local exploration. It is NOT part of the `ci-extended` CI workflow.
+`cargo xtask fuzz --duration <seconds>` runs only `fuzz_analysis_report`. Run the other targets with `cargo fuzz run <target> -- -max_total_time=<seconds>`. Fuzzing is a manual tool for local exploration; no CI workflow runs it.
 
 ## CI Tiers
 
 | Tier | Trigger | Techniques | Target Time |
 |------|---------|------------|-------------|
-| `ci-fast` | Every push | fmt + clippy + test + policy gates | < 5 minutes |
-| `ci-full` | Pull requests | ci-fast + golden snapshot verification + JSON Schema drift detection | < 10 minutes |
-| `ci-extended` | Manual / release | mutation testing + supply-chain checks (`cargo-deny`, `cargo-audit`, `cargo-semver-checks`) | Variable |
+| `ci-fast` | Every push | fmt + clippy + policy gates + tests, excluding `xtask`'s own | < 5 minutes |
+| `ci-full` | Pull requests | fmt + clippy + policy gates + full test suite with snapshot detection (`cargo insta test`) + JSON Schema drift detection + scenario atlas check | < 10 minutes |
+| `ci-extended` | Manual only | supply-chain checks (`cargo-deny`, `cargo-audit`, `cargo-semver-checks`) + mutation testing | Variable |
 
-> **Note on fuzz testing:** faultline supports fuzz targets (via `cargo xtask fuzz`), but the current `ci-extended` workflow does not execute fuzz automatically. Fuzz is available as a manual tool for local exploration.
+Pushes to `main` and `release/**` and the release tags also run the Release Check workflow, which includes the supply-chain checks but no mutation testing. The hosted workflows run on Linux only.

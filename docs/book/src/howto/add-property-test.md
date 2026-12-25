@@ -22,7 +22,7 @@ If the crate doesn't already have `proptest` in its dev-dependencies, add it:
 ```toml
 # crates/faultline-<name>/Cargo.toml
 [dev-dependencies]
-proptest = "1.5"
+proptest = { workspace = true }
 ```
 
 ## Step 3: Write the property test
@@ -104,10 +104,10 @@ Do not suppress or weaken a failing property test without maintainer approval (s
 Every test must have a corresponding entry in `docs/scenarios/scenario_index.md`. Add a row to the appropriate crate tier table:
 
 ```markdown
-| prop_my_new_property | Brief problem description | `arb_my_type()` | faultline-<crate> | — | Property holds for all valid inputs | Req X.Y |
+| `prop_my_new_property` | Brief problem description | `arb_my_type()` | faultline-<crate> | — | Property holds for all valid inputs | Req X.Y | domain | Req X.Y | — | faultline-<crate> | P1 | faultline-<crate> | no |
 ```
 
-The seven columns are:
+The columns are:
 
 1. **Scenario** — test function name
 2. **Problem** — one-sentence description of what it verifies
@@ -116,6 +116,13 @@ The seven columns are:
 5. **Artifact** — output artifact validated (or `—` for pure logic tests)
 6. **Invariant** — the property or invariant asserted
 7. **Refs** — related requirements, ADRs, or doc references
+8. **Tier** — scenario tier, such as `domain`
+9. **Req IDs** — requirement IDs (or `—`)
+10. **Contract** — artifact or schema contract the test protects (or `—`)
+11. **Mutation Surface** — crate or module whose mutants the test should catch
+12. **Crit** — criticality, `P0` to `P2`
+13. **Owner** — crate that owns the test
+14. **Review** — whether changes need human review, `yes` or `no`
 
 ## Step 7: Verify CI passes
 
@@ -131,4 +138,8 @@ Or using the just alias:
 just ci
 ```
 
-CI will also verify that your new test has a scenario index entry (the scenario atlas consistency check).
+The fast tier does not check the scenario index. Check it separately, or run `cargo xtask ci-full`, which includes it:
+
+```bash
+cargo xtask check-scenarios
+```

@@ -233,3 +233,154 @@ fn queue_cli_rejects_unsupported_manifest_version_as_invalid_input() -> anyhow::
     );
     Ok(())
 }
+
+#[test]
+fn queue_cli_report_redacts_check_secrets_and_still_verifies() -> anyhow::Result<()> {
+    let fixture = MergeQueueFixtureBuilder::new()
+        .neutral_pr("good")
+        .pr(MergeQueuePr::new("bad").write("introduces failure", "fail-pr.txt", "broken\n"))
+        .build()
+        .map_err(anyhow::Error::msg)?;
+    let expected = GitAdapter::new(fixture.dir.path())?
+        .integrate(&fixture.base, &fixture.entries)?
+        .last()
+        .cloned();
+    let shell = platform_shell();
+    let bearer = "Authorization: Bearer sentinel-token";
+    let check = |signature: Option<&str>| NamedCheck {
+        id: "ci".into(),
+        probe: ProbeSpec::Shell {
+            kind: ProbeKind::Test,
+            shell,
+            script: format!(
+                "echo '{bearer}'; {}",
+                fail_if_any_marker_script(shell, "fail-")
+            ),
+            env: vec![("API_KEY".into(), "sentinel-env".into())],
+            timeout_seconds: 60,
+        },
+        expected_failure_signature: signature.map(str::to_string),
+    };
+    let request = |signature| QueueDiagnosisRequest {
+        schema_version: QUEUE_REQUEST_SCHEMA_VERSION.to_string(),
+        repo_root: fixture.dir.path().to_path_buf(),
+        base: fixture.base.clone(),
+        entries: fixture.entries.clone(),
+        checks: vec![check(signature)],
+        policy: QueueDiagnosisPolicy::default(),
+        expected_failed_commit: expected.clone(),
+        integration_strategy: IntegrationStrategy::Squash,
+        repository_identity: None,
+        environment_fingerprint: None,
+        queue_generation: None,
+        supplied_observations: Vec::new(),
+    };
+    let dir = tempfile::tempdir()?;
+    let manifest = dir.path().join("manifest.json");
+    let report = dir.path().join("report.json");
+    let run = |flags: &[&str], command: &[&std::ffi::OsStr]| {
+        Command::new(cli_binary())
+            .args(flags)
+            .arg("queue")
+            .args(command)
+            .arg("--manifest")
+            .arg(&manifest)
+            .output()
+    };
+    let diagnose = |flags: &[&str]| -> anyhow::Result<(Option<i32>, String)> {
+        let output = run(
+            flags,
+            &["diagnose".as_ref(), "--output".as_ref(), report.as_ref()],
+        )?;
+        let shared = std::fs::read_to_string(&report)? + &String::from_utf8_lossy(&output.stdout);
+        Ok((output.status.code(), shared))
+    };
+
+    // A signature that never matches is quoted in the reasons as well.
+    std::fs::write(
+        &manifest,
+        serde_json::to_string(&request(Some("Bearer sentinel-signature")))?,
+    )?;
+    let (code, shared) = diagnose(&[])?;
+    assert_eq!(code, Some(3), "an inconclusive diagnosis exits 3");
+    assert!(!shared.contains("sentinel"), "got {shared}");
+
+    std::fs::write(&manifest, serde_json::to_string(&request(None))?)?;
+    let (code, shared) = diagnose(&[])?;
+    assert_eq!(code, Some(0));
+    assert!(!shared.contains("sentinel"), "got {shared}");
+    let verified = run(
+        &[],
+        &[
+            "verify".as_ref(),
+            "--plan".as_ref(),
+            report.as_ref(),
+            "--output".as_ref(),
+            dir.path().join("verification.json").as_ref(),
+        ],
+    )?;
+    assert_eq!(
+        verified.status.code(),
+        Some(0),
+        "a redacted report must still verify: {}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+
+    let (_, shared) = diagnose(&["--unsafe-include-env"])?;
+    assert!(shared.contains("sentinel-env") && !shared.contains("sentinel-token"));
+    let (_, shared) = diagnose(&["--unsafe-include-output"])?;
+    assert!(shared.contains("sentinel-token") && !shared.contains("sentinel-env"));
+    Ok(())
+}
+
+#[test]
+fn queue_cli_explicit_dot_repo_overrides_manifest_repo_root() -> anyhow::Result<()> {
+    let fixture = MergeQueueFixtureBuilder::new()
+        .neutral_pr("pr-00")
+        .build()
+        .map_err(anyhow::Error::msg)?;
+    let shell = platform_shell();
+    let scratch = tempfile::tempdir()?;
+    let manifest = serde_json::json!({
+        "schema_version": QUEUE_REQUEST_SCHEMA_VERSION,
+        "repo_root": scratch.path().join("absent-ci-checkout"),
+        "base": fixture.base,
+        "entries": fixture.entries,
+        "checks": [NamedCheck {
+            id: "ci".into(),
+            probe: ProbeSpec::Shell {
+                kind: ProbeKind::Test,
+                shell,
+                script: fail_if_any_marker_script(shell, "fail-"),
+                env: vec![],
+                timeout_seconds: 60,
+            },
+            expected_failure_signature: None,
+        }],
+        "policy": QueueDiagnosisPolicy::default(),
+    });
+    let manifest_path = scratch.path().join("manifest.json");
+    std::fs::write(&manifest_path, serde_json::to_string(&manifest)?)?;
+    let run = |repo_args: &[&str], output: &str| {
+        Command::new(cli_binary())
+            .current_dir(fixture.dir.path())
+            .args(repo_args)
+            .args(["queue", "diagnose", "--manifest"])
+            .arg(&manifest_path)
+            .arg("--output")
+            .arg(scratch.path().join(output))
+            .output()
+    };
+
+    let overridden = run(&["--repo", "."], "overridden.json")?;
+    assert!(
+        scratch.path().join("overridden.json").is_file(),
+        "--repo . must replace the manifest repo_root: {}",
+        String::from_utf8_lossy(&overridden.stderr)
+    );
+    // Without --repo the manifest value still applies.
+    let default = run(&[], "default.json")?;
+    assert_eq!(default.status.code(), Some(2));
+    assert!(!scratch.path().join("default.json").exists());
+    Ok(())
+}

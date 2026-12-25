@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -175,7 +175,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="cli-flags"><a class="header" href="#cli-flags">CLI Flags</a></h1>
-<p>Reference for all <code>faultline-rs</code> command-line flags.</p>
+<p>Reference for all <code>faultline-rs</code> command-line flags and subcommands.</p>
 <h2 id="required-flags"><a class="header" href="#required-flags">Required flags</a></h2>
 <div class="table-wrapper">
 <table>
@@ -188,6 +188,8 @@
 </tbody>
 </table>
 </div>
+<p>These are required to localize a regression. The <a href="#report-subcommands">report subcommands</a>
+and <a href="#queue-subcommands">queue subcommands</a> do not use them.</p>
 <p>One of <code>--cmd</code> or <code>--program</code> is also required (see Predicate flags below).</p>
 <h2 id="predicate-flags"><a class="header" href="#predicate-flags">Predicate flags</a></h2>
 <p>Exactly one of these must be provided:</p>
@@ -197,8 +199,8 @@
 <tr><th>Flag</th><th>Type</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--cmd &lt;SCRIPT&gt;</code></td><td>string</td><td>Shell command to run as the predicate. Executed via the system shell (or the shell specified by <code>--shell</code>)</td></tr>
-<tr><td><code>--program &lt;PATH&gt;</code></td><td>string</td><td>Program to execute directly (no shell). Use <code>--arg</code> to pass arguments</td></tr>
+<tr><td><code>--cmd &lt;SCRIPT&gt;</code></td><td>string</td><td>Shell command to run as the predicate. Runs with <code>cmd</code> on Windows and <code>sh</code> elsewhere, unless <code>--shell</code> names another shell</td></tr>
+<tr><td><code>--program &lt;PATH&gt;</code></td><td>string</td><td>Program to execute directly (no shell). Use <code>--arg</code> to pass arguments. Give an untracked script its absolute path, because it does not exist in the probe checkout</td></tr>
 </tbody>
 </table>
 </div>
@@ -211,9 +213,9 @@
 <tbody>
 <tr><td><code>--arg &lt;ARG&gt;</code></td><td>string (repeatable)</td><td>—</td><td>Arguments passed to <code>--program</code>. Allows hyphen values. Not used with <code>--cmd</code></td></tr>
 <tr><td><code>--kind &lt;KIND&gt;</code></td><td>string</td><td><code>custom</code></td><td>Probe kind label: <code>build</code>, <code>test</code>, <code>lint</code>, <code>perf-threshold</code>, <code>custom</code></td></tr>
-<tr><td><code>--shell &lt;SHELL&gt;</code></td><td>string</td><td>system default</td><td>Shell for <code>--cmd</code> predicates: <code>sh</code>, <code>cmd</code>, <code>powershell</code></td></tr>
-<tr><td><code>--env &lt;KEY=VALUE&gt;</code></td><td>string (repeatable)</td><td>—</td><td>Environment variables injected into the predicate process</td></tr>
-<tr><td><code>--timeout-seconds &lt;N&gt;</code></td><td>integer</td><td><code>300</code></td><td>Maximum seconds per predicate invocation before timeout (indeterminate)</td></tr>
+<tr><td><code>--shell &lt;SHELL&gt;</code></td><td>string</td><td>system default</td><td>Shell for <code>--cmd</code> predicates: <code>sh</code>, <code>cmd</code>, <code>powershell</code>. On Windows, <code>cmd</code> (also the default there) cannot run for a repository on a network path</td></tr>
+<tr><td><code>--env &lt;KEY=VALUE&gt;</code></td><td>string (repeatable)</td><td>—</td><td>Environment variables set for the predicate process</td></tr>
+<tr><td><code>--timeout-seconds &lt;N&gt;</code></td><td>integer</td><td><code>300</code></td><td>Maximum seconds per predicate invocation before timeout (indeterminate); 1 to 86400</td></tr>
 </tbody>
 </table>
 </div>
@@ -224,11 +226,17 @@
 <tr><th>Flag</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--repo &lt;PATH&gt;</code></td><td>path</td><td><code>.</code></td><td>Path to the Git repository</td></tr>
-<tr><td><code>--first-parent</code></td><td>bool</td><td><code>false</code></td><td>Use <code>--first-parent</code> history traversal instead of <code>--ancestry-path</code></td></tr>
+<tr><td><code>--repo &lt;PATH&gt;</code></td><td>path</td><td><code>.</code></td><td>Path to the Git repository, or a directory inside it. Runs are stored in <code>.faultline/runs/</code> under this path</td></tr>
+<tr><td><code>--first-parent</code></td><td>bool</td><td><code>false</code></td><td>Follow only the first parent of each merge. The good commit must be on the first-parent chain of the bad commit</td></tr>
 </tbody>
 </table>
 </div>
+<p>By default, the commits between good and bad must form a single line. If branches
+were merged in that range, the run stops with exit code <code>4</code> and suggests
+<code>--first-parent</code>.</p>
+<p>Each probe runs in a temporary checkout under <code>.faultline/scratch/</code> in the
+repository. See <a href="../explanations/localization.html#where-each-probe-runs">where each probe runs</a>
+for what that checkout contains and how to isolate it from your own checkout.</p>
 <h2 id="search-flags"><a class="header" href="#search-flags">Search flags</a></h2>
 <div class="table-wrapper">
 <table>
@@ -236,10 +244,25 @@
 <tr><th>Flag</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--max-probes &lt;N&gt;</code></td><td>integer</td><td><code>64</code></td><td>Maximum number of predicate invocations before stopping</td></tr>
+<tr><td><code>--max-probes &lt;N&gt;</code></td><td>integer</td><td><code>64</code></td><td>Limit on commits probed, not on predicate executions; see below. At least 1</td></tr>
+<tr><td><code>--monotonicity &lt;MODE&gt;</code></td><td><code>off</code>, <code>sample</code>, <code>sample:&lt;N&gt;</code>, <code>exhaustive</code></td><td><code>off</code></td><td>Non-monotonic verification budget. <code>sample</code> uses at most 8 sampling probes and <code>sample:&lt;N&gt;</code> at most N; finding a contradiction reports a non-monotonic window; sampling without one does not prove absence. After a sampled contradiction, narrowing resumes within <code>--max-probes</code>, so more than N extra probes may run; if <code>--max-probes</code> runs out first, the outcome is <code>Inconclusive</code>. <code>exhaustive</code> observes every unobserved revision (bounded by <code>--max-probes</code>).</td></tr>
+<tr><td><code>--verify-monotonicity</code></td><td>bool</td><td><code>false</code></td><td>Alias for <code>--monotonicity sample</code>; conflicts with an explicit <code>--monotonicity</code></td></tr>
+<tr><td><code>--retries &lt;N&gt;</code></td><td>integer</td><td><code>0</code></td><td>Additional predicate executions per commit for flake detection; at most 10</td></tr>
+<tr><td><code>--stability-threshold &lt;N&gt;</code></td><td>number</td><td><code>1.0</code></td><td>Smallest share of matching results, from 0.0 to 1.0, for a commit to count as stable. Only used with <code>--retries</code></td></tr>
 </tbody>
 </table>
 </div>
+<p>What <code>--max-probes</code> bounds:</p>
+<ul>
+<li>Narrowing stops when that many commits have a result, counting the two boundary
+commits and any cached results.</li>
+<li>Both boundary commits are always probed, so <code>--max-probes 1</code> still probes two.</li>
+<li>Probes added by <code>--monotonicity</code> are counted without the boundaries, so such a
+run can probe up to two commits more than the limit.</li>
+<li>Each probed commit runs the predicate <code>1 + --retries</code> times. For example,
+<code>--max-probes 10 --retries 5</code> can run the predicate 60 times.</li>
+</ul>
+<p>See <a href="../howto/use-flake-retries.html">Using Flake Retries</a> for choosing retry values.</p>
 <h2 id="output-flags"><a class="header" href="#output-flags">Output flags</a></h2>
 <div class="table-wrapper">
 <table>
@@ -247,15 +270,19 @@
 <tr><th>Flag</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>--output-dir &lt;PATH&gt;</code></td><td>path</td><td><code>faultline-report</code></td><td>Directory for output artifacts (<code>analysis.json</code>, <code>index.html</code>)</td></tr>
-<tr><td><code>--no-render</code></td><td>bool</td><td><code>false</code></td><td>Skip HTML report generation; only produce <code>analysis.json</code></td></tr>
+<tr><td><code>--output-dir &lt;PATH&gt;</code></td><td>path</td><td><code>faultline-report</code></td><td>Directory for output artifacts (<code>analysis.json</code>, <code>index.html</code>, and <code>dossier.md</code> with <code>--markdown</code>)</td></tr>
+<tr><td><code>--no-render</code></td><td>bool</td><td><code>false</code></td><td>Skip HTML report generation. <code>analysis.json</code> is still written, and <code>dossier.md</code> with <code>--markdown</code></td></tr>
+<tr><td><code>--markdown</code></td><td>bool</td><td><code>false</code></td><td>Also write a Markdown dossier, <code>dossier.md</code></td></tr>
+<tr><td><code>--unsafe-include-env</code></td><td>bool</td><td><code>false</code></td><td>Write raw environment variable values instead of <code>[REDACTED]</code>. May leak secrets</td></tr>
+<tr><td><code>--unsafe-include-output</code></td><td>bool</td><td><code>false</code></td><td>Do not scrub known secret patterns from output, commands, and paths. May leak secrets</td></tr>
 </tbody>
 </table>
 </div>
+<p>The two <code>--unsafe-*</code> flags also apply to <code>reproduce</code>, <code>export-markdown</code>, <code>bundle</code>,
+and <code>queue diagnose</code>. Put them before the subcommand. They cannot restore values
+that were already redacted in an <code>analysis.json</code>.</p>
 <h2 id="run-mode-flags"><a class="header" href="#run-mode-flags">Run mode flags</a></h2>
-<p>These flags are mutually exclusive. The current CLI uses cached observations
-for all three modes. <code>--force</code> and <code>--fresh</code> are accepted and validated, but do
-not currently request fresh checks:</p>
+<p>These flags are mutually exclusive:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -263,20 +290,88 @@ not currently request fresh checks:</p>
 </thead>
 <tbody>
 <tr><td><code>--resume</code></td><td>bool</td><td><code>false</code></td><td>Explicitly resume from cached observations (default behavior)</td></tr>
-<tr><td><code>--force</code></td><td>bool</td><td><code>false</code></td><td>Currently does not clear cached observations or force re-probing</td></tr>
-<tr><td><code>--fresh</code></td><td>bool</td><td><code>false</code></td><td>Currently does not delete the run directory or start a fresh run</td></tr>
+<tr><td><code>--force</code></td><td>bool</td><td><code>false</code></td><td>Invalidate cached observations and re-probe the sequence</td></tr>
+<tr><td><code>--fresh</code></td><td>bool</td><td><code>false</code></td><td>Delete the run directory and start a fresh run</td></tr>
 </tbody>
 </table>
 </div>
 <p>If none of these are specified, faultline resumes from cached observations by default.</p>
+<p>A run is identified by its repository path, revisions as typed, history mode,
+predicate, environment, timeout, and search flags. Changing any of them starts a
+separate run with no cached observations. If a cached result is wrong because the
+environment was broken, use <code>--force</code>.</p>
+<h2 id="report-subcommands"><a class="header" href="#report-subcommands">Report subcommands</a></h2>
+<p>These read a completed run. <code>&lt;PATH&gt;</code> is a run directory or a report file: an
+output directory with <code>analysis.json</code>, or a directory under <code>.faultline/runs/</code>
+with the unredacted <code>report.json</code>, which is preferred when both files exist.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>reproduce --run-dir &lt;PATH&gt;</code></td><td>Print the recorded commit, predicate, timeout, and environment names for the boundary commits. Does not run anything</td></tr>
+<tr><td><code>diff-runs --left &lt;PATH&gt; --right &lt;PATH&gt;</code></td><td>Compare two runs</td></tr>
+<tr><td><code>export-markdown --run-dir &lt;PATH&gt;</code></td><td>Print the Markdown dossier to standard output</td></tr>
+<tr><td><code>inspect-run --run-dir &lt;DIR&gt;</code></td><td>List the files in a run directory and summarize its <code>report.json</code>. Accepts only a directory</td></tr>
+<tr><td><code>bundle --source &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Write <code>analysis.json</code>, <code>index.html</code>, and <code>dossier.md</code> to a directory or archive for sharing</td></tr>
+</tbody>
+</table>
+</div>
+<p>Their options:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Flag</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>reproduce</code></td><td><code>--commit &lt;SHA&gt;</code></td><td>boundary commits</td><td>Select one commit by full SHA or an unambiguous prefix of at least 4 characters</td></tr>
+<tr><td><code>reproduce</code></td><td><code>--shell</code></td><td><code>false</code></td><td>Print a POSIX shell script instead of the summary</td></tr>
+<tr><td><code>diff-runs</code></td><td><code>--json</code></td><td><code>false</code></td><td>Print the comparison as JSON</td></tr>
+<tr><td><code>inspect-run</code></td><td><code>--json</code></td><td><code>false</code></td><td>Print the result as JSON</td></tr>
+<tr><td><code>bundle</code></td><td><code>--include-sarif</code></td><td><code>false</code></td><td>Add <code>results.sarif.json</code></td></tr>
+<tr><td><code>bundle</code></td><td><code>--include-junit</code></td><td><code>false</code></td><td>Add <code>results.junit.xml</code></td></tr>
+<tr><td><code>bundle</code></td><td><code>--format &lt;FORMAT&gt;</code></td><td><code>dir</code></td><td><code>dir</code> or <code>tar-gz</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>See <a href="../howto/reproduce-probe.html">Reproducing a Probe</a> and
+<a href="../howto/compare-runs.html">Comparing Runs</a>.</p>
+<h2 id="queue-subcommands"><a class="header" href="#queue-subcommands">Queue subcommands</a></h2>
+<p><code>faultline-rs queue</code> exposes the merge-queue diagnosis and recovery-plan
+contract without requiring Rust code:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>queue diagnose --manifest &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Diagnose a versioned queue manifest, propose a recovery plan, and verify a reconstructed queue when proposed; writes a <code>RecoveryReport</code> JSON.</td></tr>
+<tr><td><code>queue verify --manifest &lt;PATH&gt; --plan &lt;PATH&gt; --output &lt;PATH&gt;</code></td><td>Re-check evidence freshness and verify a previously proposed plan; accepts a <code>RecoveryPlan</code> or a <code>RecoveryReport</code> containing one; writes a <code>RecoveryVerificationArtifact</code> JSON.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--repo &lt;PATH&gt;</code> before the subcommand overrides the manifest’s <code>repo_root</code>.
+Faultline never mutates a queue or merges a PR.</p>
+<ul>
+<li>The manifest’s <code>base</code>, entry heads, and <code>expected_failed_commit</code> must be full
+commit ids, and <code>policy.search.flake_policy.retries</code> must be <code>0</code>.</li>
+<li>These commands need Git 2.38 or later, or 2.40 for the <code>rebase</code> strategy. Fetch
+every queued commit with its history first.</li>
+<li>Reports redact check environment values and scrub known secret patterns by
+default. The manifest itself is not redacted.</li>
+</ul>
+<p>See <a href="exit-codes.html#subcommand-exit-codes">Exit Codes</a> for the queue exit codes, and
+<a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/sdlc/merge-queue-recovery.md">merge-queue diagnosis and recovery</a>
+for the manifest contract, evidence rules, and limits.</p>
 <h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
 <p>Basic usage with a shell command:</p>
 <pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo test"
 </code></pre>
 <p>Direct program execution with arguments:</p>
-<pre><code class="language-bash">faultline-rs --good abc123 --bad def456 --program ./test.sh --arg --verbose --arg --fast
+<pre><code class="language-bash">faultline-rs --good abc123 --bad def456 --program "$HOME/check.sh" --arg --verbose --arg --fast
 </code></pre>
-<p>Custom probe budget and output directory:</p>
+<p>Custom commit limit and output directory:</p>
 <pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "make test" \
   --max-probes 20 --output-dir ./results
 </code></pre>

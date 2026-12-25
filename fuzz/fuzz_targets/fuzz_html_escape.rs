@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-/// Minimal HTML escape function matching faultline-render's logic.
+/// Standalone model of HTML escaping; does not exercise faultline-render.
 fn escape_html(input: &str) -> String {
     input
         .replace('&', "&amp;")

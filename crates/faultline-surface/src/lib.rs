@@ -142,7 +142,7 @@ fn surface_kind(path: &str) -> String {
     if normalized.starts_with(".github/workflows/") {
         return "workflows".to_string();
     }
-    if normalized.ends_with("build.rs") {
+    if filename == "build.rs" {
         return "build-script".to_string();
     }
     if normalized.starts_with("tests/") || normalized.contains("/tests/") {
@@ -169,7 +169,7 @@ fn surface_kind(path: &str) -> String {
 fn is_execution_surface(path: &str) -> bool {
     let normalized = path.trim_matches('/');
     normalized.starts_with(".github/workflows/")
-        || normalized.ends_with("build.rs")
+        || normalized.rsplit('/').next() == Some("build.rs")
         || normalized.starts_with("scripts/")
         || normalized.ends_with(".sh")
 }
@@ -252,6 +252,7 @@ mod tests {
     fn surface_kind_build_script() {
         assert_eq!(surface_kind("build.rs"), "build-script");
         assert_eq!(surface_kind("crates/foo/build.rs"), "build-script");
+        assert_eq!(surface_kind("src/rebuild.rs"), "source");
     }
 
     #[test]
@@ -296,6 +297,7 @@ mod tests {
     #[test]
     fn non_execution_surface() {
         assert!(!is_execution_surface("src/main.rs"));
+        assert!(!is_execution_surface("src/rebuild.rs"));
         assert!(!is_execution_surface("Cargo.toml"));
         assert!(!is_execution_surface("docs/guide.md"));
     }

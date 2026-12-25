@@ -39,20 +39,20 @@ containment only). Verified on Windows (`faultline-probe-exec` 20/20).
 
 ## 2. Unix `setsid` escape (containment limitation)
 
-The Unix kill path signals the child's process group; a descendant that
-calls `setsid`/`setpgid` escapes it (documented at `kill_child_tree`).
+On Linux with nonterminal stdin the kill path signals the child's process
+group; a descendant that calls `setsid`/`setpgid` escapes it (documented at
+`kill_child_tree`). Other Unix paths signal only the direct child.
 Assess against the supported probe contract: predicates that double-fork
 out of their group are currently outside it.
 
-## 3. Detached reader-thread accumulation
+## 3. Detached reader-thread accumulation - bounded
 
 Reader threads are detached by design (see `spawn_stream_reader`): at most
 two linger per probe run, normally unblocked promptly by job/group kill.
-But that is a per-probe bound, not a run-wide bound — a long campaign whose
-probes repeatedly escape detached descendants could accumulate threads and
-pipe handles. Track thread/handle pressure across many-probe runs before it
-matters at scale; this is the follow-up most likely to bite as campaign
-sizes grow.
+A process-wide cap of 32 active reader threads now bounds a long campaign
+whose probes repeatedly leave detached descendants. A probe that would exceed
+the cap fails with an explicit resource error, and slots are released as
+readers finish (#101).
 
 ## 4. Probe timeout semantics (execution deadline vs cleanup time) - documented
 
@@ -132,7 +132,7 @@ checkout / CI-compute economics feeding automated merge-queue recovery.
 ## 10. Next campaign: external queue interface, merge-group evidence, and shadow pilot
 
 - Queue interface/fidelity/evidence reuse: `faultline-rs queue diagnose|verify`, versioned queue schemas (`0.1.0` request, `0.2.0` report/verification), public `faultline-queue` package, explicit `expected_failed_commit`, squash/merge/rebase materialization, tree-fidelity and failure-signature assessments, supplied-observation identity validation, and expanded accounting/comparison breakdowns.
-- GitHub integration and shadow pilot: read-only incident adapter (`tools/merge_queue/github_adapter.py`), callable shadow workflow (`.github/workflows/merge-queue-shadow.yml`), bounded invocation, dedupe lock/state cache, stale-generation refusal, sanitized probe environment, and machine-readable shadow artifact with `authority: none`.
+- GitHub integration and shadow pilot: read-only incident adapter (`tools/merge_queue/github_adapter.py`), callable shadow workflow (`.github/workflows/merge-queue-shadow.yml`; as shipped it diagnoses only this repository's own merge groups), bounded invocation, dedupe lock/state cache, stale-generation refusal, sanitized probe environment, and machine-readable shadow artifact with `authority: none`.
 - Actual historical where-available replay: cargo-allow failed merge-group runs `43440661101` (persistent regression attributed to PR #4784, verified recovery; later fixed by #4783) and `43530218125` (stacked PR refused because baseline `04201b75` already failed the same check). Historical supplied CI observations were rejected on environment-fingerprint mismatch rather than falsely reused.
 - CLI recovery modes: `--force` and `--fresh` are wired to `LocalizeOptions` and covered end-to-end (`cli_modes.rs`), closing the remaining #55 behavior gap.
-- Still open for a production phase: enabling the shadow workflow in an authorized merge-only CI caller, pinning runner/toolchain identity so equivalent completed CI evidence can be reused, measuring production wall-clock/compute savings and false-refusal rates, historical multi-fault/interaction queue examples (currently fixture-qualified), #59 setsid/cgroup containment, and #64 wider schema/attempt unification. No release tag or publication was created.
+- Still open for a production phase: making the shadow workflow portable to other repositories and fetching fork PR heads (#121), enabling the shadow workflow in an authorized merge-only CI caller, pinning runner/toolchain identity so equivalent completed CI evidence can be reused, measuring production wall-clock/compute savings and false-refusal rates, historical multi-fault/interaction queue examples (currently fixture-qualified), #59 setsid/cgroup containment, and #64 wider schema/attempt unification.

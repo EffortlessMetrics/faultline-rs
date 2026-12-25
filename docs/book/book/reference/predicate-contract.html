@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c72ba0fe.js";
+            window.path_to_searchindex_js = "../searchindex-29477869.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-9ba5fd36.js"></script>
@@ -176,7 +176,7 @@
                     <main>
                         <h1 id="predicate-contract"><a class="header" href="#predicate-contract">Predicate Contract</a></h1>
 <p>The predicate is the command that faultline runs at each candidate revision to determine whether the regression is present. It must follow a strict exit code contract.</p>
-<p>For the full contract, see <a href="../../../../docs/predicate-contract.html"><code>docs/predicate-contract.md</code></a> in the repository root.</p>
+<p>For the full contract, see <a href="https://github.com/EffortlessMetrics/faultline-rs/blob/main/docs/predicate-contract.md"><code>docs/predicate-contract.md</code></a> in the repository.</p>
 <h2 id="exit-classification"><a class="header" href="#exit-classification">Exit classification</a></h2>
 <div class="table-wrapper">
 <table>
@@ -188,11 +188,25 @@
 <tr><td><code>125</code></td><td>Skip</td><td>The revision is untestable (e.g., won’t compile, missing dependency)</td></tr>
 <tr><td>Any other non-zero</td><td>Fail</td><td>The predicate failed — this revision exhibits the regression</td></tr>
 <tr><td>Timeout</td><td>Indeterminate</td><td>The predicate did not complete within <code>--timeout-seconds</code></td></tr>
+<tr><td>None (terminated by a signal)</td><td>Indeterminate</td><td>The predicate process ended without an exit code</td></tr>
 </tbody>
 </table>
 </div>
+<p>With <code>--shell powershell</code>, end the script with an explicit <code>exit N</code> to be sure of the code Faultline sees.</p>
 <h2 id="required-behavior"><a class="header" href="#required-behavior">Required behavior</a></h2>
 <p>The predicate must express exactly one of the four classifications above. Faultline determines the classification from the process exit code and timeout status.</p>
+<h2 id="where-predicates-run"><a class="header" href="#where-predicates-run">Where predicates run</a></h2>
+<p>Each predicate runs at the root of a fresh, detached Git worktree of the commit being tested, not in your own checkout. The worktree is created under <code>.faultline/scratch/</code> in your repository.</p>
+<ul>
+<li>Only files tracked at that commit are present. Untracked and ignored files, such as build output, installed dependencies and <code>.env</code> files, are absent.</li>
+<li>A script that is not committed at every tested commit must live outside the repository and be named by its absolute path.</li>
+<li>Submodules are not populated, and the <code>post-checkout</code> hook does not run. If the predicate needs submodules, start it with <code>(git submodule update --init --recursive || exit 125) &amp;&amp; &lt;test&gt;</code>. This may use the network, and it writes submodule entries to the repository’s shared Git configuration.</li>
+<li>Tools that search parent directories, such as Cargo, rustup, Node.js and pytest, can find files in your current checkout when the tested commit has no copy of its own. To rule this out, run <code>git clone --no-checkout &lt;repo&gt; &lt;dir outside the repo&gt;</code>, then use <code>--repo &lt;dir&gt;</code> with commit SHAs. CODEOWNERS owner hints are not available there.</li>
+<li>On Windows, <code>cmd</code> predicates are refused for repositories on a network path. Use <code>--shell powershell</code> or a clone on a local drive.</li>
+<li>Predicates inherit your environment except for variables that bind Git to one repository, such as <code>GIT_DIR</code> and <code>GIT_INDEX_FILE</code>. Variables set with <code>--env</code> are always passed on.</li>
+<li>Predicates inherit standard input on Linux, macOS and other Unix systems. On Windows, standard input is empty.</li>
+</ul>
+<p>After a timeout, Faultline kills the whole process tree on Windows, and the predicate’s process group on Linux when standard input is not a terminal. In a Linux terminal session, and on macOS and other Unix systems, it kills only the direct child, so commands started by the predicate can keep running.</p>
 <h2 id="guidance-for-writing-predicates"><a class="header" href="#guidance-for-writing-predicates">Guidance for writing predicates</a></h2>
 <p>Best results come from predicates that are:</p>
 <ul>
@@ -209,15 +223,15 @@
 <p>A build predicate:</p>
 <pre><code class="language-bash">faultline-rs --good v1.0 --bad main --cmd "cargo build" --kind build
 </code></pre>
-<p>A predicate that skips revisions missing a file:</p>
+<p>A predicate that skips revisions missing a file. Keep the script outside the repository, because most of the tested commits do not contain it, and make it executable:</p>
 <pre><code class="language-bash">#!/bin/bash
-# test-with-skip.sh
+# $HOME/test-with-skip.sh
 if [ ! -f src/feature.rs ]; then
     exit 125  # skip — file doesn't exist yet
 fi
 cargo test --lib feature_tests
 </code></pre>
-<pre><code class="language-bash">faultline-rs --good v1.0 --bad main --program ./test-with-skip.sh
+<pre><code class="language-bash">faultline-rs --good v1.0 --bad main --program "$HOME/test-with-skip.sh"
 </code></pre>
 
                     </main>

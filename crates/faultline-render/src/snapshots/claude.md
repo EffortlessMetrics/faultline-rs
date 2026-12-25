@@ -7,7 +7,7 @@ Primary files:
 
 Responsibilities:
 - Treat these as golden test baselines; update only intentionally and via `cargo insta review`.
-- Keep snapshots aligned with template and rendering logic changes in `src/lib.rs` and `src/markdown.rs`.
+- Keep snapshots aligned with template and rendering logic changes in `src/lib.rs`.
 
 Validation:
 - `cargo insta test -p faultline-render`

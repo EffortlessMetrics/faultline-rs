@@ -851,7 +851,13 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertNotIn("ref: refs/tags/v0.0.1", workflow)
         self.assertNotIn("workflow_dispatch:", workflow)
-        self.assertIn('tags: ["faultline-rs-v0.0.1", "faultline-rs-v0.1.0"]', workflow)
+        triggers = re.search(r'(?m)^    tags: (\[.+\])$', workflow)
+        self.assertIsNotNone(triggers)
+        planned = [json.loads(plan.read_text())["tag"] for plan in HELPER.parents[1].glob("release-*.json")]
+        self.assertEqual(sorted(json.loads(triggers[1])), sorted(planned))
+        self.assertIn("faultline-rs-v" + release.workspace_version(HELPER.parents[2]), planned)
+        limit = re.search(r"(?m)^    timeout-minutes: (\d+)$", workflow)
+        self.assertGreaterEqual(int(limit[1]), 120)
         self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("contents: read", workflow)
         contracts = min(index for index in [workflow.find("python3 .github/tests/test_release_workflow.py"),
@@ -860,6 +866,10 @@ class MixedReleaseContracts(unittest.TestCase):
         isolation = workflow.index("python3 .github/scripts/release.py isolate")
         self.assertLess(contracts, isolation)
         self.assertLess(cache, isolation)
+        # Cargo reuses unpacked sources and overlay builds by version alone.
+        cached = re.search(r"path: \|\n((?: {12}\S+\n)+)", workflow[cache:])
+        self.assertEqual(cached[1].split(), ["~/.cargo/registry/index", "~/.cargo/registry/cache",
+                                             "~/.cargo/git", "target/release-tools"])
         previous = isolation
         for command in ("package", "dry-run", "inspect", "preflight", "publish", "verify"):
             current = workflow.index("python3 .github/scripts/release.py " + command)
@@ -876,6 +886,9 @@ class MixedReleaseContracts(unittest.TestCase):
         self.assertEqual(len(token_steps), 1)
         self.assertIn("python3 .github/scripts/release.py publish", token_steps[0])
         self.assertIn("if: steps.selection.outputs.publish == 'true'", token_steps[0])
+        for command in ("preflight", "publish", "verify"):
+            [step] = [step for step in steps if "release.py " + command in step]
+            self.assertIn("if: steps.selection.outputs.publish == 'true'", step)
         self.assertNotIn("cargo publish --workspace", workflow)
         self.assertIn("cargo install faultline-rs", workflow)
         self.assertIn("bin/faultline-rs", workflow)
@@ -922,9 +935,12 @@ class MixedReleaseContracts(unittest.TestCase):
     def test_generated_book_uses_current_cli_install_and_command_names(self):
         book = HELPER.parents[2] / "docs/book/book"
         tutorial = (book / "tutorials/first-run.html").read_text(encoding="utf-8")
-        self.assertIn("cargo install faultline-rs --version 0.0.1 --locked", tutorial)
+        install = f"cargo install faultline-rs --version {release.workspace_version(HELPER.parents[2])} --locked"
+        self.assertIn(install, tutorial)
         self.assertIn("faultline-rs --good GOOD_COMMIT --bad HEAD", tutorial)
-        self.assertIn("cargo install faultline-rs --version 0.0.1 --locked", (book / "print.html").read_text(encoding="utf-8"))
+        self.assertIn(install, (book / "print.html").read_text(encoding="utf-8"))
+        # README.md is packaged into every crate and is immutable once published.
+        self.assertIn(install, (HELPER.parents[2] / "README.md").read_text(encoding="utf-8"))
         indices = list(book.glob("searchindex-*.js"))
         self.assertEqual(len(indices), 1)
         for path in book.rglob("*"):

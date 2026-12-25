@@ -30,7 +30,9 @@ faultline-app (orchestration)
                                 ├─ faultline-sarif
                                 └─ faultline-junit
 
-Testing: faultline-fixtures
+Merge queues: faultline-queue (controller above faultline-app, used by faultline-rs)
+Shared helper: faultline-loader (report loading for faultline-rs and xtask)
+Testing: faultline-fixtures, faultline-qual
 Tooling: xtask
 ```
 
@@ -67,22 +69,31 @@ All repo operations are available through `cargo xtask` subcommands, with ergono
 
 | Tier | Command | Just Alias | Trigger | Scope |
 |------|---------|------------|---------|-------|
-| Fast | `cargo xtask ci-fast` | `just ci` | Every push | fmt + clippy + test |
-| Full | `cargo xtask ci-full` | `just ci-full` | Pull requests | ci-fast + golden + schema-check |
-| Extended | `cargo xtask mutants` / `cargo xtask release-check` | `just mutants` / `just release-check` | Manual / release | mutation + fuzz + supply-chain |
+| Fast | `cargo xtask ci-fast` | `just ci` | Every push | fmt + clippy + policy gates + tests (except `xtask`'s own) |
+| Full | `cargo xtask ci-full` | `just ci-full` | Pull requests | Same static gates + full test suite with snapshot check + schema check + scenario atlas check |
+| Extended | `cargo xtask mutants` / `cargo xtask release-check` | `just mutants` / `just release-check` | Manual only | supply-chain + mutation |
+
+Pushes to `main` and `release/**` and the release tags run the separate Release
+Check workflow (`.github/workflows/release.yml`), which includes
+`cargo xtask release-check` but no mutation testing. No workflow runs fuzzing.
+`cargo xtask ci-full` needs `cargo-insta` installed.
 
 ### All Xtask Commands
 
 | Command | Purpose |
 |---------|---------|
-| `cargo xtask ci-fast` | Run fmt + clippy + test (fast CI tier) |
-| `cargo xtask ci-full` | Run ci-fast + golden + schema-check (full CI tier) |
+| `cargo xtask ci-fast` | Run fmt + clippy + policy gates + tests, excluding `xtask`'s own (fast CI tier) |
+| `cargo xtask ci-full` | Run the same static gates, the full test suite once through `cargo insta test`, then the schema and scenario checks (full CI tier) |
 | `cargo xtask smoke` | Build CLI and run against fixture repo |
 | `cargo xtask golden` | Run and update golden/snapshot tests |
-| `cargo xtask mutants` | Run cargo-mutants on configured surfaces |
-| `cargo xtask fuzz --duration <secs>` | Run fuzz targets (default 60s) |
+| `cargo xtask mutants` | Run cargo-mutants on the surfaces in `mutants.toml` (`--crate <name>` for one crate) |
+| `cargo xtask fuzz --duration <secs>` | Run the `fuzz_analysis_report` target (default 60s); run other targets with `cargo fuzz run <target>` |
 | `cargo xtask docs-check` | Build docs and check links |
 | `cargo xtask release-check` | Run cargo-deny + cargo-audit + cargo-semver-checks |
+| `cargo xtask release-compat` | Run only the cargo-semver-checks step (pull-request CI runs this) |
+| `cargo xtask generate-schema` | Regenerate the analysis report and queue JSON Schemas |
+| `cargo xtask check-scenarios` | Compare the scenario index with the workspace tests |
+| `cargo xtask export-markdown` / `export-sarif` / `export-junit` | Export a finished run (`--run-dir`, optional `--output`) |
 | `cargo xtask scaffold crate <name> --tier <tier>` | Scaffold a new crate |
 | `cargo xtask scaffold adr <title>` | Scaffold a new ADR |
 | `cargo xtask scaffold scenario <name> --crate <crate>` | Scaffold a new test scenario |
@@ -91,7 +102,9 @@ All repo operations are available through `cargo xtask` subcommands, with ergono
 | `cargo xtask check-no-panic-family` | Match panic-family findings against `policy/no-panic-allowlist.toml` |
 | `cargo xtask check-file-policy` | Match non-Rust files against `policy/non-rust-allowlist.toml` |
 | `cargo xtask no-panic propose` | Emit a proposed allowlist TOML for human review |
+| `cargo xtask no-panic baseline` | Emit a per-file, per-family baseline TOML for human review |
 | `cargo xtask policy-report` | Run every policy gate and write a roll-up report |
+| `cargo xtask badges`, `ripr-pr`, `ripr-review-comments`, `ripr-pr-summary`, `ripr-annotations`, `impacted-evidence` | RIPR badge and pull-request evidence; see [docs/VERIFICATION.md](docs/VERIFICATION.md) |
 
 The policy stack is documented in [docs/CLIPPY_POLICY.md](docs/CLIPPY_POLICY.md), [docs/NO_PANIC_POLICY.md](docs/NO_PANIC_POLICY.md), and [docs/FILE_POLICY.md](docs/FILE_POLICY.md). Source-of-truth policy files live under [policy/](policy/).
 
@@ -115,7 +128,7 @@ faultline-rs produces machine-readable artifacts with versioned contracts:
 
 ### JSON Schema
 
-The `AnalysisReport` structure has a JSON Schema at `schemas/analysis-report.schema.json`, auto-generated from Rust types via `schemars`. CI detects schema drift — if you change `AnalysisReport` or its transitive types, regenerate the schema:
+The `AnalysisReport` structure has a JSON Schema at `schemas/analysis-report.schema.json`, auto-generated from Rust types via `schemars`. The queue request, recovery report, and verification artifacts have schemas in the same directory. CI detects schema drift — if you change `AnalysisReport` or its transitive types, regenerate the schema:
 
 ```bash
 cargo xtask generate-schema
@@ -136,8 +149,8 @@ cargo insta review
 
 ### Export Adapters
 
-- SARIF v2.1.0 export: `faultline-sarif` crate (`to_sarif(&report)`)
-- JUnit XML export: `faultline-junit` crate (`to_junit_xml(&report)`)
+- SARIF v2.1.0 export: `faultline-sarif` crate (`to_sarif(&report, &RedactionPolicy::default_safe())`)
+- JUnit XML export: `faultline-junit` crate (`to_junit_xml(&report, &RedactionPolicy::default_safe())`)
 
 ## Escalation Rules
 
@@ -153,7 +166,7 @@ cargo insta review
 1. Write the `proptest!` test in the appropriate crate (domain crates for pure logic, adapter crates for boundary behavior).
 2. Use `ProptestConfig { cases: 100, .. }` minimum.
 3. Add an entry to [docs/scenarios/scenario_index.md](docs/scenarios/scenario_index.md).
-4. Run `cargo xtask ci-fast` to verify.
+4. Run `cargo xtask ci-fast` and `cargo xtask check-scenarios` to verify.
 
 ### Updating a golden artifact
 
@@ -171,7 +184,7 @@ cargo insta review
 
 ### Making a breaking type change with schema version bump
 
-1. Update the type in `faultline-types`.
+1. Update the type in `faultline-types`. For an `AnalysisReport` field, also update the private `RecordedReport` struct that reads the JSON; see [docs/handbook/bumping-schema-version.md](docs/handbook/bumping-schema-version.md).
 2. Bump `schema_version` in `AnalysisReport`.
 3. Run `cargo xtask generate-schema` to regenerate the JSON Schema.
 4. Run `cargo insta review` to accept updated golden snapshots.

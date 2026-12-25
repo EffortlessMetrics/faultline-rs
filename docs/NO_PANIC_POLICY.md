@@ -21,12 +21,13 @@ unwrap inside Result-returning functions
 
 Test assertion macros (`assert!`, `assert_eq!`) are **not** in scope today.
 A future migration to fallible test helpers may bring `panic_in_result_fn`
-forward; for now `panic_in_result_fn` runs at `warn`.
+forward; it is not an active workspace lint today.
 
 ## Two rails, one policy
 
-Clippy raises panic-family findings at the source-shape level. The
-semantic checker owns the **exception ledger**: location, family, selector,
+Clippy raises panic-family findings at the source-shape level. `todo!`,
+`unimplemented!`, and `dbg!` are denied; the other panic-family lints are
+staged at `warn` and do not block. The semantic checker owns the **exception ledger**: location, family, selector,
 owner, reason, classification, and expiry — none of which fit cleanly into
 a `#[expect(...)]` attribute alone.
 
@@ -35,10 +36,20 @@ Clippy            -> immediate IDE / CI feedback
 xtask check-no-panic-family -> blocking gate; reads policy/no-panic-allowlist.toml
 ```
 
-Either rail can refuse to merge code. They reinforce each other; they do
-not replace each other.
+They reinforce each other; they do not replace each other.
+
+The checker is a line-based text scan of every `.rs` file, including tests
+and fuzz targets. It detects `.unwrap()`, `.expect(...)`,
+`.get(...).unwrap()`, and the `panic!`, `todo!`, `unimplemented!`, and
+`unreachable!` macros. It does **not** detect indexing or string slicing.
+Those are covered only by the Clippy lints `indexing_slicing` and
+`string_slice`, which run at `warn`, so no gate fails on them.
 
 ## Allowlist file: `policy/no-panic-allowlist.toml`
+
+The allowlist currently has no entries: every detected call site has been
+converted to a fallible alternative. New findings should be fixed rather than
+added here.
 
 Schema (current `schema_version = "0.3"`):
 
@@ -94,26 +105,27 @@ panic_macro
 todo
 unimplemented
 unreachable
-indexing
-string_slice
 get_unwrap
 ```
 
-`family = "any"` is permitted only for the initial baseline entry.
+`family = "any"` matches every family. It was meant only for the initial
+baseline; do not use it for new entries.
 
 ## xtask commands
 
 ```
 cargo xtask check-no-panic-family   # blocking; reads the allowlist
-cargo xtask no-panic propose        # writes target/.../no-panic-proposed-allowlist.toml
+cargo xtask no-panic propose        # writes target/policy/no-panic-proposed-allowlist.toml
+cargo xtask no-panic baseline       # writes target/policy/no-panic-baseline.toml
 cargo xtask policy-report           # roll-up across rails
 ```
 
 Rules:
 
-- `check-no-panic-family` fails if it finds an unallowlisted finding,
-  an expired entry, or an entry whose target file no longer matches.
-- `no-panic propose` never mutates `policy/no-panic-allowlist.toml`.
+- `check-no-panic-family` fails if it finds an unallowlisted finding or
+  an expired entry. An entry that matches nothing is counted as unused in
+  the output and in `target/policy/no-panic.md`, but does not fail the check.
+- `no-panic propose` and `no-panic baseline` never mutate `policy/no-panic-allowlist.toml`.
   Humans copy entries across by hand after review.
 
 ## Source-level suppressions

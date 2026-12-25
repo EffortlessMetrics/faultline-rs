@@ -11,6 +11,9 @@ Primary files:
 - `fuzz_sarif_export.rs`
 - `fuzz_store_json.rs`
 
+`fuzz_cli_args`, `fuzz_git_diff_parse` and `fuzz_html_escape` are standalone
+models that call no faultline crate, so they are not coverage of shipped code.
+
 Responsibilities:
 - Maintain target coverage for parser/input/formatting edges.
 - Keep fuzz corpus assumptions explicit and reproducible.
