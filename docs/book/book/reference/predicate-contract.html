@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-331b1158.js";
+            window.path_to_searchindex_js = "../searchindex-88f56c63.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-aa650822.js"></script>
@@ -191,6 +191,9 @@
 </tbody>
 </table>
 </div>
+<h2 id="windows-shells"><a class="header" href="#windows-shells">Windows shells</a></h2>
+<p>With <code>--shell powershell</code>, Faultline reports the exit code of the last native command, so a tool that exits <code>125</code> is recorded as a skip. End the script with an explicit <code>exit N</code> to be sure of the code Faultline sees.</p>
+<p><code>cmd</code> scripts run as written, including any double quotes. <code>cmd.exe</code> cannot start in a network directory, so <code>cmd</code> predicates are refused for repositories on a network path. Use <code>--shell powershell</code> or a clone on a local drive.</p>
 <h2 id="required-behavior"><a class="header" href="#required-behavior">Required behavior</a></h2>
 <p>The predicate must express exactly one of the four classifications above. Faultline determines the classification from the process exit code and timeout status.</p>
 <h2 id="guidance-for-writing-predicates"><a class="header" href="#guidance-for-writing-predicates">Guidance for writing predicates</a></h2>

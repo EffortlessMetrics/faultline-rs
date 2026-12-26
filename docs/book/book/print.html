@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-331b1158.js";
+            window.path_to_searchindex_js = "searchindex-88f56c63.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-aa650822.js"></script>
@@ -1078,6 +1078,9 @@ queue mutation or PR action.</p>
 </tbody>
 </table>
 </div>
+<h2 id="windows-shells"><a class="header" href="#windows-shells">Windows shells</a></h2>
+<p>With <code>--shell powershell</code>, Faultline reports the exit code of the last native command, so a tool that exits <code>125</code> is recorded as a skip. End the script with an explicit <code>exit N</code> to be sure of the code Faultline sees.</p>
+<p><code>cmd</code> scripts run as written, including any double quotes. <code>cmd.exe</code> cannot start in a network directory, so <code>cmd</code> predicates are refused for repositories on a network path. Use <code>--shell powershell</code> or a clone on a local drive.</p>
 <h2 id="required-behavior"><a class="header" href="#required-behavior">Required behavior</a></h2>
 <p>The predicate must express exactly one of the four classifications above. Faultline determines the classification from the process exit code and timeout status.</p>
 <h2 id="guidance-for-writing-predicates"><a class="header" href="#guidance-for-writing-predicates">Guidance for writing predicates</a></h2>
@@ -1622,6 +1625,9 @@ exit "$status"
 <tr><td><code>descendant_with_closed_pipes_cannot_outlive_probe</code></td><td>A descendant that closes both streams is still killed with the probe group</td><td>Native Linux background worker appending to a file</td><td>faultline-probe-exec</td><td>—</td><td>Group containment independent of pipe EOF</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>reader_thread_budget_rejects_excess_and_releases_slots</code></td><td>Reader-thread budget rejects excess slots and releases them on drop</td><td>Local atomic counter</td><td>faultline-probe-exec</td><td>Bounded-resource error</td><td>Campaign-wide reader bound</td><td>#101</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>pipe_accumulation_is_capped_and_marks_dropped</code></td><td>Unix pipe accumulation is capped and marks discarded bytes as dropped</td><td>UnixStream pair with an 8-byte cap</td><td>faultline-probe-exec</td><td>Capped buffer + dropped flag</td><td>Bounded output memory</td><td>#101</td><td>adapter</td><td>-</td><td>-</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>cmd_predicates_are_rejected_in_network_checkouts</code></td><td>cmd.exe falls back to the Windows directory when started in a UNC path</td><td>Table of paths and shells (Windows only)</td><td>faultline-probe-exec</td><td>—</td><td>Default and cmd shells are refused on UNC paths; PowerShell and local paths are not</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>cmd_scripts_preserve_double_quotes</code></td><td>cmd.exe receives scripts with double quotes verbatim</td><td>Windows default and <code>cmd</code> shell probes with quoted paths</td><td>faultline-probe-exec</td><td>—</td><td>Predicate runs as written</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
+<tr><td><code>powershell_propagates_native_exit_codes</code></td><td>PowerShell predicates keep native exit codes, including 125 = skip, without losing pending output</td><td>Windows PowerShell probes with native, cmdlet and literal exits</td><td>faultline-probe-exec</td><td>—</td><td>Exit classification</td><td>—</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>probe_establishes_native_job_containment</code></td><td>Probe is assigned to a native Job Object using the SDK layout</td><td>Windows shell probe</td><td>faultline-probe-exec</td><td>—</td><td>Native containment established</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>probe_job_contains_descendant_after_normal_exit</code></td><td>Detached descendant stops when a normally-exiting probe closes its job</td><td>Windows background writer outside the pipes</td><td>faultline-probe-exec</td><td>—</td><td>Job lifetime outlives probe verdict</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P0</td><td>faultline-probe-exec</td><td>no</td></tr>
 <tr><td><code>probe_taskkill_fallback_contains_timeout_tree</code></td><td>Taskkill fallback contains a timed-out probe’s descendant tree</td><td>Windows background writer plus forced job-setup failure</td><td>faultline-probe-exec</td><td>—</td><td>Fallback guarantee (timeouts only)</td><td>#99</td><td>adapter</td><td>—</td><td>—</td><td>faultline-probe-exec</td><td>P1</td><td>faultline-probe-exec</td><td>no</td></tr>

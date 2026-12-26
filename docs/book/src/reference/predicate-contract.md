@@ -13,6 +13,12 @@ For the full contract, see [`docs/predicate-contract.md`](https://github.com/Eff
 | Any other non-zero | Fail | The predicate failed — this revision exhibits the regression |
 | Timeout | Indeterminate | The predicate did not complete within `--timeout-seconds` |
 
+## Windows shells
+
+With `--shell powershell`, Faultline reports the exit code of the last native command, so a tool that exits `125` is recorded as a skip. End the script with an explicit `exit N` to be sure of the code Faultline sees.
+
+`cmd` scripts run as written, including any double quotes. `cmd.exe` cannot start in a network directory, so `cmd` predicates are refused for repositories on a network path. Use `--shell powershell` or a clone on a local drive.
+
 ## Required behavior
 
 The predicate must express exactly one of the four classifications above. Faultline determines the classification from the process exit code and timeout status.
