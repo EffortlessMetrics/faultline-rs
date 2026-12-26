@@ -11,7 +11,7 @@ Requirement numbers are scoped to their section: each section maps a different r
 | Requirement | ADR/Explanation | BDD Scenario | Fixture/Harness | Artifact/Output |
 |-------------|----------------|--------------|-----------------|-----------------|
 | 2.3 Exit code 0 → Pass | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
-| 2.4 Exit code 125 → Skip | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
+| 2.4 Exit code 125 → Skip | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification`, `powershell_propagates_native_exit_codes` | `arb exit_code × timed_out` | — |
 | 2.5 Non-zero exit → Fail | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
 | 2.6 Timeout → Indeterminate | [ADR-0003](../adr/0003-honest-localization-outcomes.md), [Predicate Contract](../predicate-contract.md) | `prop_exit_code_classification` | `arb exit_code × timed_out` | — |
 | 2.7 Observation structural completeness | [ADR-0003](../adr/0003-honest-localization-outcomes.md) | `prop_observation_structural_completeness` | `arb_commit_id() × arb_probe_kind()` | — |

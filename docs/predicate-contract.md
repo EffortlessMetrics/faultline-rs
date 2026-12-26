@@ -15,6 +15,12 @@ The predicate must express one of:
 - any other non-zero => fail
 - timeout => indeterminate
 
+## Windows shells
+
+With `--shell powershell`, Faultline reports the exit code of the last native command, so a tool that exits `125` is recorded as a skip. End the script with an explicit `exit N` to be sure of the code Faultline sees.
+
+`cmd` scripts run as written, including any double quotes. `cmd.exe` cannot start in a network directory, so `cmd` predicates are refused for repositories on a network path. Use `--shell powershell` or a clone on a local drive.
+
 ## Standard input and Linux cleanup
 
 Predicates inherit standard input. On Linux, Faultline uses an owned process group

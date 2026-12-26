@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- `--shell powershell` keeps the exit code of native commands. Exit 125 was recorded as a failure instead of a skip, which could name the wrong first bad commit.
+- `cmd` predicates run as written on Windows. Double quotes were changed before `cmd.exe` saw them.
+- `cmd` predicates are refused in a repository on a network path, where `cmd.exe` would run in the Windows directory instead.
 - SARIF identifies the version of the exporter independently of the input report schema.
 - The shared crates.io README links to the release documentation from every package page.
 
